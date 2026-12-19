@@ -3,7 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
-	"log"
+	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -37,36 +37,38 @@ type Policy struct {
 	RAMChunkMB        int               `yaml:"ram_chunk_mb,omitempty" json:"ramChunkMB,omitempty"`
 	RAMInterval       time.Duration     `yaml:"ram_interval,omitempty" json:"ramInterval,omitempty"`
 	CompiledRegex     *regexp.Regexp    `yaml:"-" json:"-"`
+	FastWordTarget    string            `yaml:"-" json:"-"`
+	CanonicalHeaders  map[string]string `yaml:"-" json:"-"`
 	PolicyHash        uint64            `yaml:"-" json:"-"`
 	MetricTag         string            `yaml:"-" json:"-"`
 	IsWildcard        bool              `yaml:"-" json:"-"`
 	WildcardPrefix    string            `yaml:"-" json:"-"`
 }
 
-func configDecodeOrWarn(node yaml.Node, fieldName string, target interface{}) {
+func configDecodeStrict(node yaml.Node, fieldName string, target interface{}) error {
 	if err := node.Decode(target); err != nil {
-		log.Printf("[Pastaay-Config] WARN: field %q decode failed: %v", fieldName, err)
+		return fmt.Errorf("field %q decode failed: %w", fieldName, err)
 	}
+	return nil
 }
 
-func configDecodeDuration(node yaml.Node, fieldName string, target *time.Duration) {
+func configDecodeDurationStrict(node yaml.Node, fieldName string, target *time.Duration) error {
 	if *target != 0 {
-		return
+		return nil
 	}
 	var s string
 	if err := node.Decode(&s); err != nil {
-		log.Printf("[Pastaay-Config] WARN: field %q is not a string: %v", fieldName, err)
-		return
+		return fmt.Errorf("field %q is not a duration string: %w", fieldName, err)
 	}
 	d, err := time.ParseDuration(s)
 	if err != nil {
-		log.Printf("[Pastaay-Config] WARN: invalid duration for %q (%q): %v", fieldName, s, err)
-		return
+		return fmt.Errorf("invalid duration for %q (%q): %w", fieldName, s, err)
 	}
 	*target = d
+	return nil
 }
 
-// UnmarshalYAML supports both snake_case and camelCase keys.
+// UnmarshalYAML supports both snake_case and camelCase keys and propagates malformed field errors.
 func (p *Policy) UnmarshalYAML(value *yaml.Node) error {
 	type shadowPolicy Policy
 	var s shadowPolicy
@@ -89,37 +91,59 @@ func (p *Policy) UnmarshalYAML(value *yaml.Node) error {
 	}
 
 	if node, ok := rawMap["latencyChance"]; ok && !present("latency_chance") {
-		configDecodeOrWarn(node, "latencyChance", &p.LatencyChance)
+		if err := configDecodeStrict(node, "latencyChance", &p.LatencyChance); err != nil {
+			return err
+		}
 	}
 	if node, ok := rawMap["latencyDuration"]; ok && !present("latency_duration") {
-		configDecodeDuration(node, "latencyDuration", &p.LatencyDuration)
+		if err := configDecodeDurationStrict(node, "latencyDuration", &p.LatencyDuration); err != nil {
+			return err
+		}
 	}
 	if node, ok := rawMap["errorChance"]; ok && !present("error_chance") {
-		configDecodeOrWarn(node, "errorChance", &p.ErrorChance)
+		if err := configDecodeStrict(node, "errorChance", &p.ErrorChance); err != nil {
+			return err
+		}
 	}
 	if node, ok := rawMap["errorCode"]; ok && !present("error_code") {
-		configDecodeOrWarn(node, "errorCode", &p.ErrorCode)
+		if err := configDecodeStrict(node, "errorCode", &p.ErrorCode); err != nil {
+			return err
+		}
 	}
 	if node, ok := rawMap["errorBody"]; ok && !present("error_body") {
-		configDecodeOrWarn(node, "errorBody", &p.ErrorBody)
+		if err := configDecodeStrict(node, "errorBody", &p.ErrorBody); err != nil {
+			return err
+		}
 	}
 	if node, ok := rawMap["matchHeaders"]; ok && !present("match_headers") {
-		configDecodeOrWarn(node, "matchHeaders", &p.MatchHeaders)
+		if err := configDecodeStrict(node, "matchHeaders", &p.MatchHeaders); err != nil {
+			return err
+		}
 	}
 	if node, ok := rawMap["dropConnection"]; ok && !present("drop_connection") {
-		configDecodeOrWarn(node, "dropConnection", &p.DropConnection)
+		if err := configDecodeStrict(node, "dropConnection", &p.DropConnection); err != nil {
+			return err
+		}
 	}
 	if node, ok := rawMap["streamRollMode"]; ok && !present("stream_roll_mode") {
-		configDecodeOrWarn(node, "streamRollMode", &p.StreamRollMode)
+		if err := configDecodeStrict(node, "streamRollMode", &p.StreamRollMode); err != nil {
+			return err
+		}
 	}
 	if node, ok := rawMap["throttleThreshold"]; ok && !present("throttle_threshold") {
-		configDecodeOrWarn(node, "throttleThreshold", &p.ThrottleThreshold)
+		if err := configDecodeStrict(node, "throttleThreshold", &p.ThrottleThreshold); err != nil {
+			return err
+		}
 	}
 	if node, ok := rawMap["ramChunkMB"]; ok && !present("ram_chunk_mb") {
-		configDecodeOrWarn(node, "ramChunkMB", &p.RAMChunkMB)
+		if err := configDecodeStrict(node, "ramChunkMB", &p.RAMChunkMB); err != nil {
+			return err
+		}
 	}
 	if node, ok := rawMap["ramInterval"]; ok && !present("ram_interval") {
-		configDecodeDuration(node, "ramInterval", &p.RAMInterval)
+		if err := configDecodeDurationStrict(node, "ramInterval", &p.RAMInterval); err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -134,8 +158,9 @@ type PastaayConfig struct {
 }
 
 var DefaultProtectedCommands = map[string][]string{
+	"http":     {"healthz", "readyz", "livez", "metrics"},
 	"sql":      {"CREATE", "ALTER", "DROP", "TRUNCATE"},
-	"mongo":    {"create", "createIndexes", "drop", "collMod"},
+	"mongo":    {"create", "createIndexes", "drop", "collMod", "hello", "ismaster", "ping"},
 	"redis":    {"PING", "INFO", "CONFIG"},
 	"grpc":     {"grpc.health.v1.Health"},
 	"kafka":    {"__consumer_offsets", "_schemas", "__transaction_state"},
@@ -148,13 +173,14 @@ var validProtocols = map[string]bool{
 }
 
 var validStreamRollModes = map[string]bool{
-	"":          true, // default
+	"":          true, // default (per-frame)
 	"per-call":  true,
 	"per-frame": true,
+	"message":   true, // alias documented in docs/configuration.md
 	"stream":    true,
 }
 
-// Validate checks bounds and protocol-specific constraints.
+// Validate checks bounds, IEEE-754 NaN safety, and protocol-specific constraints.
 func (c *PastaayConfig) Validate() error {
 	var errs []error
 
@@ -177,14 +203,15 @@ func (c *PastaayConfig) Validate() error {
 		if p.Type == "" || !validProtocols[strings.ToLower(p.Type)] {
 			errs = append(errs, fmt.Errorf("%s invalid or unsupported protocol", prefix))
 		}
-		if p.Target == "" {
-			errs = append(errs, fmt.Errorf("%s target cannot be empty", prefix))
+		trimmedTarget := strings.TrimSpace(p.Target)
+		if trimmedTarget == "" {
+			errs = append(errs, fmt.Errorf("%s target cannot be empty or whitespace", prefix))
 		}
 
-		if p.LatencyChance < 0 || p.LatencyChance > 1.0 {
+		if math.IsNaN(p.LatencyChance) || p.LatencyChance < 0 || p.LatencyChance > 1.0 {
 			errs = append(errs, fmt.Errorf("%s latency_chance must be between 0.0 and 1.0", prefix))
 		}
-		if p.ErrorChance < 0 || p.ErrorChance > 1.0 {
+		if math.IsNaN(p.ErrorChance) || p.ErrorChance < 0 || p.ErrorChance > 1.0 {
 			errs = append(errs, fmt.Errorf("%s error_chance must be between 0.0 and 1.0", prefix))
 		}
 		if p.LatencyDuration < 0 {
@@ -225,8 +252,8 @@ func (c *PastaayConfig) Validate() error {
 				errs = append(errs, fmt.Errorf("%s invalid gRPC status code: %d", prefix, p.ErrorCode))
 			}
 		case "sql":
-			if !strings.EqualFold(p.Target, "all") && !strings.EqualFold(p.Target, "database") {
-				if _, err := regexp.Compile(p.Target); err != nil {
+			if trimmedTarget != "*" && !strings.EqualFold(trimmedTarget, "all") && !strings.EqualFold(trimmedTarget, "database") {
+				if _, err := regexp.Compile(trimmedTarget); err != nil {
 					errs = append(errs, fmt.Errorf("%s invalid regex pattern: %w", prefix, err))
 				}
 			}
