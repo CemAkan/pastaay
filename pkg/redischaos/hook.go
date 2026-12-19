@@ -23,6 +23,35 @@ func NewChaosHook(mgr *config.Manager) *ChaosHook {
 	return &ChaosHook{mgr: mgr}
 }
 
+func matches(target string, cmd redis.Cmder) bool {
+	verb, key, scoped := strings.Cut(target, ":")
+	if !scoped {
+		return strings.EqualFold(verb, "all") || strings.EqualFold(verb, cmd.Name())
+	}
+	if !strings.EqualFold(verb, cmd.Name()) || len(cmd.Args()) < 2 {
+		return false
+	}
+	switch v := cmd.Args()[1].(type) {
+	case string:
+		return key == v
+	case []byte:
+		return key == string(v)
+	}
+	return false
+}
+
+func nullable(cmd redis.Cmder) bool {
+	switch cmd.Name() {
+	case "get", "hget", "zscore":
+		return true
+	}
+	return false
+}
+
+func missing(p *config.Policy, cmd redis.Cmder) bool {
+	return nullable(cmd) && (strings.EqualFold(p.ErrorBody, "redis: nil") || strings.EqualFold(p.ErrorBody, "nil"))
+}
+
 func (h *ChaosHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
 		if h.mgr.IsCommandIgnored("redis", cmd.Name()) {
@@ -30,8 +59,9 @@ func (h *ChaosHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 		}
 
 		policies := h.mgr.GetActivePolicies("redis")
-		for _, p := range policies {
-			if !(strings.EqualFold(p.Target, "all") || strings.EqualFold(p.Target, cmd.Name())) {
+		for i := range policies {
+			p := &policies[i]
+			if !matches(p.Target, cmd) {
 				continue
 			}
 
@@ -66,6 +96,9 @@ func (h *ChaosHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 				_, span := tracing.StartChaosSpan(ctx, "pastaay.redis.error", cmd.Name(), "error")
 				telemetry.EmitError("redis", cmd.Name(), "Redis Fault Injected", p.ErrorBody, span)
 				span.End()
+				if missing(p, cmd) {
+					return redis.Nil
+				}
 				return errors.New("pastaay: synthetic redis fault")
 			}
 		}
@@ -73,61 +106,61 @@ func (h *ChaosHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	}
 }
 
+func abortBatch(cmds []redis.Cmder, err error) error {
+	for _, cmd := range cmds {
+		cmd.SetErr(err)
+	}
+	return err
+}
+
 func (h *ChaosHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
 	return func(ctx context.Context, cmds []redis.Cmder) error {
 		policies := h.mgr.GetActivePolicies("redis")
+		if len(policies) == 0 {
+			return next(ctx, cmds)
+		}
 		var maxLatency time.Duration
 		var latencyTag string
-		errorTags := make([]string, 0, 4)
-		hasError := false
-
-		protected := make([]bool, len(cmds))
-		anyUnprotected := false
-		for i := range cmds {
-			if h.mgr.IsCommandIgnored("redis", cmds[i].Name()) {
-				protected[i] = true
-				continue
+		var misses map[int]string
+		readOnly := true
+		for _, cmd := range cmds {
+			if !nullable(cmd) {
+				readOnly = false
+				break
 			}
-			anyUnprotected = true
 		}
-
-		if anyUnprotected {
-			seenTags := make(map[string]struct{}, len(policies))
-			for _, p := range policies {
-				matchesAny := false
-				for i := range cmds {
-					if protected[i] {
-						continue
-					}
-					if strings.EqualFold(p.Target, "all") || strings.EqualFold(p.Target, cmds[i].Name()) {
-						matchesAny = true
+		for i := range policies {
+			p := &policies[i]
+			rolled, fail := false, false
+			for j, cmd := range cmds {
+				if !matches(p.Target, cmd) || h.mgr.IsCommandIgnored("redis", cmd.Name()) {
+					continue
+				}
+				// One decision per policy, even for repeated keys.
+				if !rolled {
+					rolled = true
+					fail = p.ErrorChance > 0 && rand.Float64() < p.ErrorChance
+					if !fail {
+						if p.LatencyDuration > maxLatency && rand.Float64() < p.LatencyChance {
+							maxLatency, latencyTag = p.LatencyDuration, p.MetricTag
+						}
 						break
 					}
 				}
-				if !matchesAny {
-					continue
+				// A failed Exec may be retried. Never send writes in a failed batch.
+				if !readOnly || !missing(p, cmd) {
+					metrics.InjectedFaultsTotal.WithLabelValues(p.MetricTag, "error").Inc()
+					_, span := tracing.StartChaosSpan(ctx, "pastaay.redis.pipeline_error", "pipeline", "error")
+					telemetry.EmitError("redis", "pipeline", "Redis Pipeline Batch Aborted", p.ErrorBody, span)
+					span.End()
+					return abortBatch(cmds, errors.New("pastaay: redis pipeline batch aborted due to chaos policy"))
 				}
-				latencyHit := p.LatencyChance > 0 && rand.Float64() < p.LatencyChance
-				errorHit := p.ErrorChance > 0 && rand.Float64() < p.ErrorChance
-				if latencyHit && errorHit {
-					latencyHit = false
+				if misses == nil {
+					misses = make(map[int]string)
 				}
-				if latencyHit {
-					if p.LatencyDuration > maxLatency {
-						maxLatency = p.LatencyDuration
-						latencyTag = p.MetricTag
-					}
-				}
-				if errorHit {
-					hasError = true
-					if _, dup := seenTags[p.MetricTag]; !dup {
-						seenTags[p.MetricTag] = struct{}{}
-						errorTags = append(errorTags, p.MetricTag)
-					}
-				}
+				misses[j] = p.MetricTag
 			}
 		}
-
 		if maxLatency > 0 {
 			metrics.InjectedFaultsTotal.WithLabelValues(latencyTag, "latency").Inc()
 			spanCtx, span := tracing.StartChaosSpan(ctx, "pastaay.redis.pipeline_latency", "pipeline", "latency")
@@ -142,46 +175,33 @@ func (h *ChaosHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.Pr
 			case <-spanCtx.Done():
 				timer.Stop()
 				span.End()
-				return spanCtx.Err()
+				return abortBatch(cmds, spanCtx.Err())
 			}
 		}
 
-		if hasError {
-			allProtected := true
-			for _, pr := range protected {
-				if !pr {
-					allProtected = false
-					break
-				}
-			}
-			if allProtected {
-				return next(ctx, cmds)
-			}
-
-			// Stable, multi-tag attribution rather than "last wins".
-			tag := "redis:pipeline"
-			if len(errorTags) > 0 {
-				tag = errorTags[0]
-				if len(errorTags) > 1 {
-					tag += "+" + errorTags[len(errorTags)-1]
-				}
-			}
-			metrics.InjectedFaultsTotal.WithLabelValues(tag, "error").Inc()
-			_, span := tracing.StartChaosSpan(ctx, "pastaay.redis.pipeline_error", "pipeline", "error")
-			defer span.End()
-
-			chaosErr := errors.New("pastaay: redis pipeline batch aborted due to chaos policy")
-			for i := range cmds {
-				if protected[i] {
-					continue
-				}
-				cmds[i].SetErr(chaosErr)
-			}
-
-			telemetry.EmitError("redis", "pipeline", "Redis Pipeline Batch Aborted", "batch aborted due to chaos policy", span)
-			return chaosErr
+		if len(misses) == 0 {
+			return next(ctx, cmds)
 		}
-		return next(ctx, cmds)
+		pending := make([]redis.Cmder, 0, len(cmds)-len(misses))
+		for i, cmd := range cmds {
+			if tag, ok := misses[i]; ok {
+				cmd.SetErr(redis.Nil)
+				metrics.InjectedFaultsTotal.WithLabelValues(tag, "error").Inc()
+			} else {
+				pending = append(pending, cmd)
+			}
+		}
+		if len(pending) > 0 {
+			if err := next(ctx, pending); err != nil && !errors.Is(err, redis.Nil) {
+				return err
+			}
+		}
+		for _, cmd := range pending {
+			if err := cmd.Err(); err != nil && !errors.Is(err, redis.Nil) {
+				return err
+			}
+		}
+		return redis.Nil
 	}
 }
 
