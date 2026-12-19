@@ -133,3 +133,12 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
+
+### Engine scope
+
+Set `PASTAAY_ENGINE_NAMESPACE` to the namespace whose policies the engine
+should receive (default `default`). Unless `PASTAAY_ENGINE_URL` is set, the
+service name uses that namespace. Run one controller per engine. Before
+changing scope, delete the old policies and wait for rollback to complete.
+If the engine is unreachable, the controller retries and keeps the finalizer
+until it receives HTTP 200.

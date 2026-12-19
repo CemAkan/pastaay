@@ -106,15 +106,20 @@ func main() {
 
 	// Dynamic Engine URL Configuration
 	// Uses Environment Variable for flexibility, defaults to cluster DNS
+	engineNamespace := os.Getenv("PASTAAY_ENGINE_NAMESPACE")
+	if engineNamespace == "" {
+		engineNamespace = "default"
+	}
 	engineURL := os.Getenv("PASTAAY_ENGINE_URL")
 	if engineURL == "" {
-		engineURL = "http://pastaay-engine.default.svc.cluster.local:2112/chaos/webhook"
+		engineURL = "http://pastaay-engine." + engineNamespace + ".svc.cluster.local:2112/chaos/webhook"
 	}
 
 	if err := (&controller.ChaosPolicyReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		EngineURL: engineURL,
+		Client:          mgr.GetClient(),
+		Scheme:          mgr.GetScheme(),
+		EngineURL:       engineURL,
+		EngineNamespace: engineNamespace,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller")
 		os.Exit(1)

@@ -68,14 +68,18 @@ func postToEngine(ctx context.Context, url string, payload []byte) (int, string,
 
 type ChaosPolicyReconciler struct {
 	client.Client
-	Scheme    *runtime.Scheme
-	EngineURL string
+	Scheme          *runtime.Scheme
+	EngineURL       string
+	EngineNamespace string
 }
 
 // +kubebuilder:rbac:groups=chaos.pastaay.io,resources=chaospolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=chaos.pastaay.io,resources=chaospolicies/status,verbs=get;update;patch
 
 func (r *ChaosPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	if req.Namespace != r.namespace() {
+		return ctrl.Result{}, nil
+	}
 	l := log.FromContext(ctx)
 
 	// Fetch active policy from Cluster
@@ -227,7 +231,7 @@ func (r *ChaosPolicyReconciler) collectActivePolicies(ctx context.Context) ([]ch
 
 func (r *ChaosPolicyReconciler) collectActivePoliciesExcluding(ctx context.Context, excludeName string) ([]chaosv1.ChaosPolicySpec, error) {
 	var list chaosv1.ChaosPolicyList
-	if err := r.List(ctx, &list); err != nil {
+	if err := r.List(ctx, &list, client.InNamespace(r.namespace())); err != nil {
 		return nil, err
 	}
 	out := make([]chaosv1.ChaosPolicySpec, 0, len(list.Items))
@@ -244,6 +248,13 @@ func (r *ChaosPolicyReconciler) collectActivePoliciesExcluding(ctx context.Conte
 		out = append(out, p.Spec)
 	}
 	return out, nil
+}
+
+func (r *ChaosPolicyReconciler) namespace() string {
+	if r.EngineNamespace == "" {
+		return "default"
+	}
+	return r.EngineNamespace
 }
 
 func truncate(s string, n int) string {
