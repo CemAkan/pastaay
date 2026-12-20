@@ -7,18 +7,16 @@ import (
 	"sync"
 	"time"
 
+	"github.com/CemAkan/pastaay/pkg/config"
+	"github.com/CemAkan/pastaay/pkg/metrics"
 	"github.com/CemAkan/pastaay/pkg/telemetry"
+	"github.com/CemAkan/pastaay/pkg/tracing"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
-
-	"github.com/CemAkan/pastaay/pkg/config"
-	"github.com/CemAkan/pastaay/pkg/metrics"
-	"github.com/CemAkan/pastaay/pkg/tracing"
 )
 
-// PolicyDecision captures the chaos outcome for a particular gRPC method"'s policy match.
 type PolicyDecision struct {
 	Latency time.Duration
 	Err     error
@@ -30,8 +28,9 @@ type chaosServerStream struct {
 	method          string
 	cfgManager      *config.Manager
 	mu              sync.Mutex
-	decidedPolicies map[uint64]PolicyDecision // keyed by PolicyHash (Name is not unique)
+	decidedPolicies map[uint64]PolicyDecision
 	isIgnored       bool
+	mdLoaded        bool
 	incomingMD      metadata.MD
 }
 
@@ -43,97 +42,76 @@ func (s *chaosServerStream) RecvMsg(m interface{}) error {
 	return s.evaluate(s.Context(), func() error { return s.ServerStream.RecvMsg(m) })
 }
 
+func (s *chaosServerStream) getIncomingMD(ctx context.Context) metadata.MD {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.mdLoaded {
+		s.incomingMD, _ = metadata.FromIncomingContext(ctx)
+		s.mdLoaded = true
+	}
+	return s.incomingMD
+}
+
 func (s *chaosServerStream) evaluate(ctx context.Context, next func() error) error {
 	if s.isIgnored {
 		return next()
 	}
 
 	policies := s.cfgManager.GetActivePolicies("grpc")
-	for _, p := range policies {
-		if (strings.EqualFold(p.Target, "all") || strings.EqualFold(p.Target, s.method)) &&
-			matchMetadataPure(s.incomingMD, p.MatchHeaders) {
+	for i := range policies {
+		p := &policies[i]
+		if !(strings.EqualFold(p.Target, "all") || strings.EqualFold(p.Target, s.method)) {
+			continue
+		}
+		if len(p.MatchHeaders) > 0 && !matchMetadataPure(s.getIncomingMD(ctx), p.MatchHeaders) {
+			continue
+		}
 
-			var decision PolicyDecision
-			isStreamMode := strings.EqualFold(p.StreamRollMode, "stream")
-
-			if isStreamMode && s.decidedPolicies != nil {
-				s.mu.Lock()
-				d, decided := s.decidedPolicies[p.PolicyHash]
-
-				if decided && d.Hash == p.PolicyHash {
-					s.mu.Unlock()
-					if d.Latency > 0 {
-
-						metrics.InjectedFaultsTotal.WithLabelValues(p.MetricTag, "latency").Inc()
-						spanCtx, span := tracing.StartChaosSpan(ctx, "pastaay.grpc.latency", s.method, "latency")
-						if err := waitContext(spanCtx, d.Latency); err != nil {
-							span.End()
-							return err
-						}
-						span.End()
-					}
-					if d.Err != nil {
-
-						metrics.InjectedFaultsTotal.WithLabelValues(p.MetricTag, "error").Inc()
-						_, span := tracing.StartChaosSpan(ctx, "pastaay.grpc.error", s.method, "error")
-						span.End()
-						return d.Err
-					}
-					continue
-				}
-
-				latencyHit := p.LatencyChance > 0 && rand.Float64() < p.LatencyChance
-				errorHit := p.ErrorChance > 0 && rand.Float64() < p.ErrorChance
-				if latencyHit && errorHit {
-					latencyHit = false
-				}
-				if latencyHit {
-					decision.Latency = p.LatencyDuration
-				}
-				if errorHit {
-					decision.Err = generateError(p)
-				}
-				decision.Hash = p.PolicyHash
-
-				s.decidedPolicies[p.PolicyHash] = decision
-				s.mu.Unlock()
-			} else {
-				latencyHit := p.LatencyChance > 0 && rand.Float64() < p.LatencyChance
-				errorHit := p.ErrorChance > 0 && rand.Float64() < p.ErrorChance
-				if latencyHit && errorHit {
-					latencyHit = false
-				}
-				if latencyHit {
-					decision.Latency = p.LatencyDuration
-				}
-				if errorHit {
-					decision.Err = generateError(p)
-				}
-			}
-
-			metricTag := p.MetricTag
-
-			if decision.Latency > 0 {
-				metrics.InjectedFaultsTotal.WithLabelValues(metricTag, "latency").Inc()
-				spanCtx, span := tracing.StartChaosSpan(ctx, "pastaay.grpc.latency", s.method, "latency")
-				if err := waitContext(spanCtx, decision.Latency); err != nil {
-					span.End()
-					return err
-				}
+		decision := s.decide(p)
+		metricTag := p.MetricTag
+		if decision.Latency > 0 {
+			metrics.InjectedFaultsTotal.WithLabelValues(metricTag, "latency").Inc()
+			spanCtx, span := tracing.StartChaosSpan(ctx, "pastaay.grpc.latency", s.method, "latency")
+			telemetry.EmitInfo("grpc", "gRPC Latency Injected", map[string]interface{}{"duration": decision.Latency.String(), "target": s.method}, span)
+			if err := waitContext(spanCtx, decision.Latency); err != nil {
 				span.End()
+				return err
 			}
-			if decision.Err != nil {
-				metrics.InjectedFaultsTotal.WithLabelValues(metricTag, "error").Inc()
-				_, span := tracing.StartChaosSpan(ctx, "pastaay.grpc.error", s.method, "error")
-
-				telemetry.EmitError("grpc", s.method, "gRPC Fault Injected", decision.Err.Error(), span)
-
-				span.End()
-				return decision.Err
-			}
+			span.End()
+		}
+		if decision.Err != nil {
+			metrics.InjectedFaultsTotal.WithLabelValues(metricTag, "error").Inc()
+			_, span := tracing.StartChaosSpan(ctx, "pastaay.grpc.error", s.method, "error")
+			telemetry.EmitError("grpc", s.method, "gRPC Fault Injected", decision.Err.Error(), span)
+			span.End()
+			return decision.Err
 		}
 	}
 	return next()
+}
+
+func (s *chaosServerStream) decide(p *config.Policy) PolicyDecision {
+	pinned := strings.EqualFold(p.StreamRollMode, "stream") || strings.EqualFold(p.StreamRollMode, "per-call")
+	if pinned {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if d, ok := s.decidedPolicies[p.PolicyHash]; ok {
+			return d
+		}
+		if s.decidedPolicies == nil {
+			s.decidedPolicies = make(map[uint64]PolicyDecision)
+		}
+	}
+	d := PolicyDecision{Hash: p.PolicyHash}
+	if p.ErrorChance > 0 && rand.Float64() < p.ErrorChance {
+		d.Err = generateError(*p)
+	} else if p.LatencyChance > 0 && rand.Float64() < p.LatencyChance {
+		d.Latency = p.LatencyDuration
+	}
+	if pinned {
+		s.decidedPolicies[p.PolicyHash] = d
+	}
+	return d
 }
 
 func waitContext(ctx context.Context, d time.Duration) error {
@@ -160,7 +138,6 @@ func matchMetadataPure(md metadata.MD, required map[string]string) bool {
 		for mdK, vals := range md {
 			if strings.EqualFold(mdK, reqK) {
 				for _, v := range vals {
-
 					if strings.EqualFold(v, reqV) {
 						found = true
 						break
@@ -195,10 +172,12 @@ func UnaryInterceptor(mgr *config.Manager) grpc.UnaryServerInterceptor {
 		if mgr.IsCommandIgnored("grpc", info.FullMethod) {
 			return handler(ctx, req)
 		}
-		md, _ := metadata.FromIncomingContext(ctx)
-		stream := &chaosServerStream{method: info.FullMethod, cfgManager: mgr, incomingMD: md}
-		err := stream.evaluate(ctx, func() error { return nil })
-		if err != nil {
+		policies := mgr.GetActivePolicies("grpc")
+		if len(policies) == 0 {
+			return handler(ctx, req)
+		}
+		stream := chaosServerStream{method: info.FullMethod, cfgManager: mgr}
+		if err := stream.evaluate(ctx, func() error { return nil }); err != nil {
 			return nil, err
 		}
 		return handler(ctx, req)
@@ -207,14 +186,13 @@ func UnaryInterceptor(mgr *config.Manager) grpc.UnaryServerInterceptor {
 
 func StreamInterceptor(mgr *config.Manager) grpc.StreamServerInterceptor {
 	return func(srv interface{}, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-		md, _ := metadata.FromIncomingContext(ss.Context())
+		if mgr.IsCommandIgnored("grpc", info.FullMethod) {
+			return handler(srv, ss)
+		}
 		wrapper := &chaosServerStream{
-			ServerStream:    ss,
-			method:          info.FullMethod,
-			cfgManager:      mgr,
-			decidedPolicies: make(map[uint64]PolicyDecision),
-			isIgnored:       mgr.IsCommandIgnored("grpc", info.FullMethod),
-			incomingMD:      md,
+			ServerStream: ss,
+			method:       info.FullMethod,
+			cfgManager:   mgr,
 		}
 		return handler(srv, wrapper)
 	}

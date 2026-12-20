@@ -131,3 +131,19 @@ func TestStreamCache_KeyedByHashNotName(t *testing.T) {
 		t.Fatalf("hash-keyed cache must hold both same-named policies, got %d", len(cache))
 	}
 }
+
+func TestPerCallDecision(t *testing.T) {
+	s := &chaosServerStream{}
+	p := &config.Policy{PolicyHash: 1, StreamRollMode: "per-call", ErrorChance: 1, LatencyChance: 1, LatencyDuration: time.Second}
+	if d := s.decide(p); d.Err == nil || d.Latency != 0 {
+		t.Fatalf("got %+v", d)
+	}
+	p.ErrorChance = 0
+	if s.decide(p).Err == nil {
+		t.Fatal("lost pinned decision")
+	}
+	p.StreamRollMode = "message"
+	if s.decide(p).Err != nil {
+		t.Fatal("message reused pinned decision")
+	}
+}
