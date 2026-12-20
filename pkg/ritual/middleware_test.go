@@ -24,14 +24,15 @@ func TestMatchHeaders(t *testing.T) {
 		expected bool
 	}{
 		{"No requirements should match", nil, true},
-		{"Single matching requirement", map[string]string{"X-Test-User": "true"}, true},
+		{"Single matching requirement", map[string]string{"x-test-user": "true"}, true},
 		{"Mismatching requirement", map[string]string{"X-Test-User": "false"}, false},
 		{"Missing required header", map[string]string{"X-Version": "v2"}, false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := matchHeaders(req, tt.required); got != tt.expected {
+			mgr := config.NewManager(&config.PastaayConfig{Version: 1, Policies: []config.Policy{{Type: "http", Target: "all", MatchHeaders: tt.required}}})
+			if got := matchHeaders(req, mgr.GetActivePolicies("http")[0].CanonicalHeaders); got != tt.expected {
 				t.Errorf("matchHeaders() = %v, want %v", got, tt.expected)
 			}
 		})

@@ -23,7 +23,7 @@ func Middleware(mgr *config.Manager) func(http.Handler) http.Handler {
 			policies := mgr.GetActivePolicies("http")
 			for i := range policies {
 				p := &policies[i]
-				if !matchPath(r.URL.Path, p) || !matchHeaders(r, p.MatchHeaders) {
+				if !matchPath(r.URL.Path, p) || !matchHeaders(r, p.CanonicalHeaders) {
 					continue
 				}
 
@@ -103,9 +103,9 @@ func matchPath(reqPath string, p *config.Policy) bool {
 		return true
 	}
 	if p.IsWildcard {
-		reqPathUpper := strings.ToUpper(reqPath)
-		if strings.HasPrefix(reqPathUpper, p.WildcardPrefix) {
-			remaining := reqPathUpper[len(p.WildcardPrefix):]
+
+		if config.HasPrefixFoldASCII(reqPath, p.WildcardPrefix) {
+			remaining := reqPath[len(p.WildcardPrefix):]
 			if strings.HasSuffix(p.WildcardPrefix, "/") || len(remaining) == 0 || remaining[0] == '/' {
 				return true
 			}
@@ -116,7 +116,8 @@ func matchPath(reqPath string, p *config.Policy) bool {
 
 func matchHeaders(r *http.Request, required map[string]string) bool {
 	for k, v := range required {
-		if !strings.EqualFold(r.Header.Get(k), v) {
+		values := r.Header[k]
+		if len(values) == 0 || !strings.EqualFold(values[0], v) {
 			return false
 		}
 	}
