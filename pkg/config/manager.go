@@ -197,7 +197,11 @@ func (m *Manager) Update(newCfg *PastaayConfig) {
 			p.Target = "all"
 		}
 
-		tag := p.Type + ":" + p.Target
+		label := p.Target
+		if strings.EqualFold(p.Type, "redis") {
+			label, _, _ = strings.Cut(label, ":")
+		}
+		tag := p.Type + ":" + label
 		if len(tag) > 64 {
 			tag = tag[:61] + "..."
 		}
