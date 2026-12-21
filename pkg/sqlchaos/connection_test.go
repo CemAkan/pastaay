@@ -121,3 +121,60 @@ func TestLatencyContextAwareness(t *testing.T) {
 		t.Error("Chaos delay was not interrupted by context cancellation")
 	}
 }
+
+func TestPreDispatchCancel(t *testing.T) {
+	mgr := config.NewManager(&config.PastaayConfig{Version: 1, Policies: []config.Policy{{Type: "sql", Target: "orders", LatencyChance: 1, LatencyDuration: time.Second}}})
+	c := &WrapperConn{originalConn: &countConn{}, cfgManager: mgr}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := c.ExecContext(ctx, "update orders set paid=true", nil); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if _, err := c.ExecContext(t.Context(), "update old_orders set paid=true", nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := c.originalConn.(*countConn).calls; n != 1 {
+		t.Fatalf("driver calls %d", n)
+	}
+}
+
+type countConn struct {
+	MockConn
+	calls int
+}
+
+func (c *countConn) ExecContext(context.Context, string, []driver.NamedValue) (driver.Result, error) {
+	c.calls++
+	return driver.RowsAffected(1), nil
+}
+
+func TestLegacyStatement(t *testing.T) {
+	c := &WrapperConn{originalConn: &MockConn{}}
+	stmt, err := c.PrepareContext(t.Context(), "update orders set paid=?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	if _, err := stmt.(driver.StmtExecContext).ExecContext(t.Context(), []driver.NamedValue{{Ordinal: 1, Value: true}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type countedTx struct{ commits, rollbacks int }
+
+func (tx *countedTx) Commit() error   { tx.commits++; return nil }
+func (tx *countedTx) Rollback() error { tx.rollbacks++; return nil }
+func TestTxPassThrough(t *testing.T) {
+	mgr := config.NewManager(&config.PastaayConfig{Version: 1, Policies: []config.Policy{{Type: "sql", Target: "all", ErrorChance: 1}}})
+	c := &WrapperConn{originalConn: &MockConn{}, cfgManager: mgr}
+	if _, err := c.BeginTx(t.Context(), driver.TxOptions{}); err == nil {
+		t.Fatal("BEGIN escaped policy")
+	}
+	a, b := &countedTx{}, &countedTx{}
+	if err := (&WrapperTx{originalTx: a, cfgManager: mgr}).Commit(); err != nil || a.commits != 1 {
+		t.Fatal("commit not forwarded")
+	}
+	if err := (&WrapperTx{originalTx: b, cfgManager: mgr}).Rollback(); err != nil || b.rollbacks != 1 {
+		t.Fatal("rollback not forwarded")
+	}
+}
