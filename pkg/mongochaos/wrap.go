@@ -11,6 +11,7 @@ import (
 	"github.com/CemAkan/pastaay/pkg/metrics"
 	"github.com/CemAkan/pastaay/pkg/telemetry"
 	"github.com/CemAkan/pastaay/pkg/tracing"
+	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
@@ -38,10 +39,10 @@ type Database struct {
 
 func (d *Database) RunCommand(ctx context.Context, runCommand interface{}, opts ...interface{}) *mongo.SingleResult {
 	if err := d.applyChaos(ctx, "runCommand"); err != nil {
-		return mongo.NewSingleResultFromDocument(nil, err, nil)
+		return mongo.NewSingleResultFromDocument(bson.D{}, err, nil)
 	}
 	if d.db == nil {
-		return mongo.NewSingleResultFromDocument(nil, errors.New("pastaay: mongo database unavailable"), nil)
+		return mongo.NewSingleResultFromDocument(bson.D{}, errors.New("pastaay: mongo database unavailable"), nil)
 	}
 	return d.db.RunCommand(ctx, runCommand)
 }
