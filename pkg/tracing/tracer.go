@@ -3,6 +3,7 @@ package tracing
 import (
 	"context"
 	"os"
+	"runtime/debug"
 	"strings"
 
 	"go.opentelemetry.io/otel"
@@ -15,6 +16,20 @@ import (
 )
 
 const tracerName = "github.com/CemAkan/pastaay"
+
+func serviceVersion() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		if info.Main.Version != "" && info.Main.Version != "(devel)" {
+			return info.Main.Version
+		}
+		for _, setting := range info.Settings {
+			if setting.Key == "vcs.revision" {
+				return setting.Value
+			}
+		}
+	}
+	return "devel"
+}
 
 // InitProvider sets up the OpenTelemetry tracing pipeline with an OTLP exporter.
 // It automatically sanitizes the endpoint to satisfy gRPC dialer constraints.
@@ -41,10 +56,11 @@ func InitProvider(ctx context.Context, endpoint string) (func(context.Context) e
 	res, err := resource.New(ctx,
 		resource.WithAttributes(
 			semconv.ServiceName("pastaay-engine"),
-			semconv.ServiceVersion("2.0.0-stable"),
+			semconv.ServiceVersion(serviceVersion()),
 		),
 	)
 	if err != nil {
+		_ = exp.Shutdown(ctx)
 		return nil, err
 	}
 
