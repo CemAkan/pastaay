@@ -8,7 +8,7 @@ Welcome to the engine room. This document outlines the core design decisions, me
 
 ## Architecture Flow
 
-Pastaay is engineered for **zero-allocation overhead**. The following diagram illustrates how the components interact to perform non-blocking chaos evaluation across the stack.
+The manager publishes policy snapshots for request handlers. Each interceptor evaluates its own candidates.
 
 ```mermaid
 graph LR
@@ -47,7 +47,7 @@ graph LR
     subgraph PE ["PASTAAY ENGINE"]
         direction TB
 
-        subgraph IL ["INTERCEPTOR LAYER (ZERO-ALLOCATION)"]
+        subgraph IL ["INTERCEPTOR LAYER"]
             direction TB
             I4["API Middleware<br/>(Webhook & Request)"]
             I4 ~~~ I1
@@ -64,7 +64,7 @@ graph LR
             direction TB
             E1{"O(1) Policy Lookup"}
             subgraph CE_RES ["Resource Sabotage Units"]
-                E4["<b>CPU Burner</b><br/>Lock-Free PCG"]
+                E4["<b>CPU Burner</b><br/>CPU work"]
                 E5["<b>RAM Leaker</b><br/>Page-Forcing"]
             end
             E2["Lock-Free RNG"]
@@ -165,12 +165,12 @@ The engine includes multiple normalization layers to prevent chaos bypasses:
 * **Slash Normalization:** Aggressively strips multiple leading slashes (e.g., `////api/v1` becomes `api/v1`), ensuring ignored commands cannot be bypassed by malformed URLs.
 * **SQL Delimiter Stripping:** Cleans standard SQL delimiters like `()`, `;`, and trailing whitespace. A query like `(SELECT 1);` is correctly identified for ignore-list matching.
 
-### Thread-Safe Evaluation & Lock-Free RNG
+### Probability sampling
 
-To support massive throughput, Pastaay uses Go's native, lock-free **Permuted Congruential Generator (PCG)** from `math/rand/v2`. This eliminates `sync.Mutex` bottlenecks during random number generation across thousands of concurrent goroutines.
+Probability checks use the concurrent package functions in `math/rand/v2`. The selected generator is a runtime detail. The seeded generator in the benchmark controls run order only.
 
 ### Metric Cardinality Protection
-The engine implements a **high-entropy label guard** within the `Manager.Update` lifecycle. All `MetricTag` labels are strictly truncated to 64 characters. This prevents "Prometheus RAM Explosion" in production environments if a user provides dynamic or excessively long strings (e.g., raw SQL queries) as chaos targets.
+Metric labels are capped at 64 bytes. Redis rules use the command verb without the key. Limit the number of distinct targets separately.
 
 ---
 
@@ -183,9 +183,9 @@ The engine implements a **high-entropy label guard** within the `Manager.Update`
 
 ### SQL & NoSQL Drivers
 
-* **The Fallback Shield:** Detects Go's `database/sql` internal interface fallbacks. By suppressing chaos in `Prepare` and enforcing it in `Context` execution, Pastaay avoids the "Double-Chaos" trap where a single query triggers faults multiple times.
-* **Redis Pipeline Safety:** Ensures synthetic errors are injected using index-based slice mutations (`cmds[i]`) rather than value-copy loops, preventing synthetic errors from disappearing due to memory pointer mismatches.
-* **Synchronous Mongo Blocking:** Since MongoDB's monitor hook doesn't support direct error returns, Pastaay blocks the execution hook until the caller's context is cancelled, effectively simulating a wire-level abort.
+* **SQL execution:** The wrapper checks BEGIN and statement execution. Prepare, Commit and Rollback pass through. Statements inside a transaction can fail. Driver retries can cause new decisions.
+* **Redis:** A simulated miss omits a selected GET, HGET or ZSCORE from a read-only batch. Failed mixed batches stop before dispatch.
+* **MongoDB:** The Started callback records error decisions without returning an error. Use the explicit RunCommand wrapper for synthetic command errors. Dial failures affect new connections.
 
 ---
 
@@ -225,10 +225,10 @@ All faults are reported to Prometheus using a standardized `protocol:target` lab
 
 ### Distributed Tracing (OpenTelemetry)
 
-Pastaay features native, zero-allocation tracing via OpenTelemetry.
+Pastaay uses the OpenTelemetry tracing API.
 
 * **Asynchronous Telemetry:** Utilizes a `BatchSpanProcessor` to flush spans asynchronously via gRPC.
-* **Resiliency:** If the OTel Collector is unreachable, spans are dropped silently. The tracing pipeline will never block the application's critical path or leak goroutines.
+* **Collector outages:** Export can lose spans. Test backpressure under the application’s actual sampling configuration.
 
 ---
 

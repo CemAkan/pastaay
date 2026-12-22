@@ -6,7 +6,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Release-v2.3.1-stable.svg" alt="Release">
-  <img src="https://img.shields.io/badge/Go-1.25+-00ADD8?logo=go" alt="Go Version">
+  <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go" alt="Go Version">
   <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License">
 </p>
 
@@ -16,12 +16,12 @@
 * **Universal Interceptors:** Native fault injection for Kafka, RabbitMQ, HTTP, gRPC, SQL, MongoDB, and Redis.
 * **Resource Sabotage:** Simulate CPU starvation and memory leaks with guaranteed cleanup via the Amnesia Protocol.
 * **Security Hardened:** Constant time token verification, memory bounded payload processing (`io.LimitReader`), and native evasion protection.
-* **Deterministic Cascading:** Complex gRPC stream rules with stable session hashing that do not short circuit.
+* **gRPC streams:** Pin a decision per policy or sample on each message.
 
 **Control & Observability**
 * **AI SRE Copilot (Oracle):** Native multi LLM integration (Gemini, Claude, GPT) that autonomously analyzes live telemetry to generate and inject optimal chaos configurations.
 * **Kinetic Control Plane:** Fleet wide orchestration via the **`pastaayctl`** CLI, featuring imperative strikes, SLA guarded autopilot, and real time telemetry dashboards.
-* **Distributed Tracing:** Zero allocation OpenTelemetry (OTLP) integration for visualizing chaos events across microservices without goroutine leaks.
+* **Distributed Tracing:** OpenTelemetry spans on injected faults, with optional OTLP export.
 * **Self aware Sensors:** Real time health monitoring and asynchronous telemetry for remote control providers.
 * **Web Console:** Centralized dashboard with real time telemetry grid, drag and drop policy builder, and the **Resilience Probe**, an Apdex based system resilience monitor with server side proxy probing and diagnostic field popovers.
 
@@ -33,7 +33,7 @@
 
 ## Hot reloading & Reactivity
 
-Pastaay is built to be reactive. The engine monitors configuration states via an **amnesia proof filesystem watcher** and remote telemetry channels. It instantly transitions between stable, high latency (Glitch), and disconnected (Void) states without dropping underlying connections or requiring service restarts.
+The manager indexes policies by protocol. A lookup returns a shared read-only slice. Matching costs grow with the number of candidate rules. See [the paired HTTP study](benchmarks/jss_suite/PROTOCOL.md) for the workload and measurement boundaries.
 
 <p align="center">
   <img src="docs/assets/hot_reload_demo.gif" width="850" alt="Pastaay Hot reloading Demonstration">
@@ -43,22 +43,22 @@ Pastaay is built to be reactive. The engine monitors configuration states via an
 
 ## Distributed Tracing (OpenTelemetry)
 
-Pastaay features zero allocation distributed tracing out-of-the-box. It automatically injects high-fidelity spans into your active context during a chaos event, providing granular visibility into exactly *where*, *when*, and *how* your system was disrupted.
+Pastaay attaches spans to the request context when injecting faults. Export and sampling depend on the configured provider.
 
 To enable tracing, configure the following environment variable on your host application:
 
 | Environment Variable | Description | Example |
 | :--- | :--- | :--- |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | The gRPC endpoint of your OTel Collector. If left empty, tracing safely defaults to a zero overhead `No-Op` mode. | `http://otel-collector:4317` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | The gRPC endpoint of your OTel Collector. If left empty, tracing safely defaults to the default no-op provider. | `http://otel-collector:4317` |
 | `PASTAAY_WEBHOOK_TOKEN` | Shared secret for webhook API and web console. When set, all `/console/api/*` and `/chaos/webhook` routes require `X-Pastaay-Token` header. | `my-secret-token` |
 | `PASTAAY_DEV_ALLOW_NO_TOKEN` | Set to `1` to skip token auth on protected routes. Only for local development. Never set in production. | `1` |
 
-### The Zero overhead Guarantee
-Pastaay utilizes OpenTelemetry's `BatchSpanProcessor`. This means chaos spans are flushed asynchronously. Even if your tracing backend (like Jaeger or Zipkin) goes offline, experiences severe latency, or is overwhelmed by trace volume, Pastaay will **never block your application's critical path** or leak goroutines.
+### Export costs
+Export runs asynchronously. Creating spans, updating metrics and recording events still take time and can allocate memory.
 
 ---
 
-## Zero Allocation
+## Policy lookup
 
 Pastaay is built to survive high throughput data streams. Our core evaluator guarantees **O(1)** policy lookups and **0 Bytes** of memory allocation per operation, ensuring your application never suffers from Garbage Collection (GC) spikes.
 
@@ -163,6 +163,8 @@ policies:
 package main
 
 import (
+    "context"
+    "log"
     "net/http"
     "github.com/CemAkan/pastaay/pkg/config"
     "github.com/CemAkan/pastaay/pkg/ritual"
@@ -171,12 +173,15 @@ import (
 
 func main() {
    // Load config & enable amnesia proof hot reload
-   cfg, _ := config.LoadConfig("pastaay.yaml")
+   cfg, err := config.LoadConfig("pastaay.yaml")
+   if err != nil { log.Fatal(err) }
    cfgManager := config.NewManager(cfg)
-   config.WatchConfig("pastaay.yaml", cfgManager.Update)
+   stop, err := config.WatchConfig("pastaay.yaml", cfgManager.Update)
+   if err != nil { log.Fatal(err) }
+   defer stop()
 
    // Start Prometheus metrics server
-   go metrics.StartServer(":2112")
+   go metrics.StartServer(context.Background(), ":2112")
 
    // Setup your standard router
    mux := http.NewServeMux()
