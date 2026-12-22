@@ -16,3 +16,4 @@ policies:
     type: "redis"
     target: "get"
     error_chance: 0.5
+    error_body: "redis: nil"
