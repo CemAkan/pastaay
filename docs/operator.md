@@ -66,7 +66,7 @@ spec:
 | `errorCode` | Optional | Integer. Custom status code for HTTP or gRPC (e.g., `503`, `14`). |
 | `errorBody` | Optional | String. Custom payload returned during an error. |
 | `dropConnection` | Optional | Boolean. Forcefully severs the TCP connection (Supported by specific drivers). |
-| `duration` | Optional | Total timeout before triggering an autonomous zero-state cluster rollback. |
+| `duration` | Optional | Total timeout before triggering an removal of the expired policy. |
 
 ---
 
@@ -151,14 +151,16 @@ The Pastaay Operator strictly adheres to the Principle of Least Privilege:
 
 ## 6. Chaos Deletion Lifecycle & Finalizer Guard
 
+Set `PASTAAY_ENGINE_NAMESPACE` (default `default`) for each engine. Reconcile outstanding resources before changing the namespace.
+
 To prevent "Zombie Chaos States" where a policy is removed from the Kubernetes cluster but remains active inside the application runtime, the Pastaay Operator utilizes a native Kubernetes **Finalizer** (`chaos.pastaay.io/finalizer`).
 
 ### The Safe Eviction Sequence:
 
 1. **Deletion Interception:** When `kubectl delete chaospolicy <name>` is executed, Kubernetes blocks the immediate hard-deletion and sets a `deletionTimestamp`.
-2. **Synchronous Engine Reset:** The Operator's reconcile loop captures the deletion event, builds an atomic empty-state payload (`{"version": 1, "policies": []}`), and POSTs it directly to the Pastaay Engine webhook.
+2. **Resync:** Post the remaining live policies from the configured engine namespace. Only the last removal sends an empty array.
 3. **Memory Flush ACK:** Once the Engine acknowledges the memory flush with an HTTP 200 OK, the Operator securely removes the finalizer string from the resource metadata.
-4. **Hard Deletion:** Kubernetes successfully removes the Custom Resource from the cluster cache, guaranteeing the fleet immediately returns to a pristine, 100% healthy baseline state.
+4. **Deletion:** Kubernetes can delete the object once all finalizers clear. One acknowledgement covers the responding engine only.
 
 ---
 
@@ -174,7 +176,7 @@ Apply the cloud-native configuration manifest utilizing standard Kubernetes sche
 kubectl apply -f config/samples/chaos_v1_chaospolicy.yaml
 ```
 
-* **Expected Tracking Output:** The operator updates the status to `Phase: Applied`. Check the engine logs or the Prometheus instrumentation endpoint (`:2112/metrics`) to verify that the fault properties were fully hydration-mapped in memory without dropping keys.
+* The finalizer remains in place on a failed POST. Restore the engine endpoint to complete rollback.
 
 ### Step 7.2: Force Eviction (Verify Atomic Finalizer Rollback)
 
