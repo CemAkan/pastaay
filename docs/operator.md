@@ -119,7 +119,7 @@ make deploy IMG=<your-registry>/pastaay-operator:v1.0.0
 Once the operator is running, apply a policy to the cluster:
 
 ```bash
-kubectl apply -f config/samples/chaos_v1_chaospolicy.yaml
+kubectl apply -f operator/config/samples/chaos_v1_chaospolicy.yaml
 ```
 
 Check the status of your policy. The Operator natively updates the status subresource to confirm successful synchronization with the Pastaay Engine.
@@ -159,7 +159,7 @@ To prevent "Zombie Chaos States" where a policy is removed from the Kubernetes c
 
 1. **Deletion Interception:** When `kubectl delete chaospolicy <name>` is executed, Kubernetes blocks the immediate hard-deletion and sets a `deletionTimestamp`.
 2. **Resync:** Post the remaining live policies from the configured engine namespace. Only the last removal sends an empty array.
-3. **Memory Flush ACK:** Once the Engine acknowledges the memory flush with an HTTP 200 OK, the Operator securely removes the finalizer string from the resource metadata.
+3. **Engine response:** When the engine returns HTTP 200 for the remaining set, the operator removes its finalizer.
 4. **Deletion:** Kubernetes can delete the object once all finalizers clear. One acknowledgement covers the responding engine only.
 
 ---
@@ -170,23 +170,24 @@ Follow these steps to verify both the dual-casing hybrid engine and the finalize
 
 ### Step 7.1: Inject camelCase Manifest (Verify Hybrid Parser)
 
-Apply the cloud-native configuration manifest utilizing standard Kubernetes schema markers:
+From the repository root, use the sample only in an isolated test namespace managed by this operator. It injects SQL errors with probability 0.5.
 
 ```bash
-kubectl apply -f config/samples/chaos_v1_chaospolicy.yaml
+kubectl apply -f operator/config/samples/chaos_v1_chaospolicy.yaml
 ```
 
 * The finalizer remains in place on a failed POST. Restore the engine endpoint to complete rollback.
 
-### Step 7.2: Force Eviction (Verify Atomic Finalizer Rollback)
+### Step 7.2: Delete the sample and check rollback
 
 Terminate the ongoing chaos experiment by dropping the custom resource:
 
 ```bash
-kubectl delete chaospolicy redis-cache-jitter
+kubectl delete chaospolicy k8s-db-attack
 ```
 
-* **Expected Tracking Output:** The cluster terminal will pause briefly while the Operator sends an ephemeral memory flush command to the Engine API. The resource is released cleanly, and target application networks will recover instantaneously without requiring a hot-swap or restart.
+Deletion can block if the engine cannot acknowledge the new policy set. The operator retries after 30 seconds. Check the engine URL, namespace and webhook response before retrying the experiment. Verify the remaining policies on each replica.
+
 
 
 <br>
