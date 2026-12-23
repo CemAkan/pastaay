@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/textproto"
 	"regexp"
 	"strings"
 	"time"
@@ -244,6 +245,14 @@ func (c *PastaayConfig) Validate() error {
 
 		switch strings.ToLower(p.Type) {
 		case "http":
+			seen := make(map[string]string, len(p.MatchHeaders))
+			for name, value := range p.MatchHeaders {
+				key := textproto.CanonicalMIMEHeaderKey(name)
+				if prior, ok := seen[key]; ok && prior != value {
+					errs = append(errs, fmt.Errorf("%s conflicting values for HTTP header %q", prefix, key))
+				}
+				seen[key] = value
+			}
 			if p.ErrorCode != 0 && (p.ErrorCode < 100 || p.ErrorCode > 599) {
 				errs = append(errs, fmt.Errorf("%s invalid HTTP status code: %d", prefix, p.ErrorCode))
 			}

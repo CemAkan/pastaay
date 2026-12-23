@@ -1,9 +1,10 @@
 package config
 
 import (
-	"gopkg.in/yaml.v3"
 	"math"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestInvalidPolicyFields(t *testing.T) {
@@ -18,5 +19,17 @@ func TestInvalidPolicyFields(t *testing.T) {
 		if c.Validate() == nil {
 			t.Errorf("accepted %+v", p)
 		}
+	}
+}
+
+func TestConflictingHTTPHeaderNames(t *testing.T) {
+	p := Policy{Type: "http", Target: "/orders", MatchHeaders: map[string]string{"X-Canary": "true", "x-canary": "false"}}
+	c := PastaayConfig{Version: 1, Policies: []Policy{p}}
+	if c.Validate() == nil {
+		t.Fatal("accepted conflicting values for the same header")
+	}
+	p.MatchHeaders["x-canary"] = "true"
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }
