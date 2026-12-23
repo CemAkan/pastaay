@@ -18,67 +18,61 @@ package controller
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"k8s.io/apimachinery/pkg/api/errors"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	chaosv1 "github.com/CemAkan/pastaay/operator/api/v1"
 )
 
-var _ = Describe("ChaosPolicy Controller", func() {
-	Context("When reconciling a resource", func() {
-		const resourceName = "test-resource"
-
+var _ = Describe("ChaosPolicy controller", func() {
+	It("applies the policy and posts the empty set before deletion", func() {
 		ctx := context.Background()
-
-		typeNamespacedName := types.NamespacedName{
-			Name:      resourceName,
-			Namespace: "default", // TODO(user):Modify as needed
+		posts := make(chan []byte, 2)
+		engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			if err != nil || r.Method != http.MethodPost {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			posts <- body
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer engine.Close()
+		controller := &ChaosPolicyReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), EngineURL: engine.URL}
+		p := &chaosv1.ChaosPolicy{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", GenerateName: "test-resource-"},
+			Spec:       chaosv1.ChaosPolicySpec{Type: "http", Target: "/checkout", ErrorChance: 0.5},
 		}
-		chaospolicy := &chaosv1.ChaosPolicy{}
-
-		BeforeEach(func() {
-			By("creating the custom resource for the Kind ChaosPolicy")
-			err := k8sClient.Get(ctx, typeNamespacedName, chaospolicy)
-			if err != nil && errors.IsNotFound(err) {
-				resource := &chaosv1.ChaosPolicy{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      resourceName,
-						Namespace: "default",
-					},
-					// TODO(user): Specify other spec details if needed.
-				}
-				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
-			}
-		})
-
-		AfterEach(func() {
-			// TODO(user): Cleanup logic after each test, like removing the resource instance.
-			resource := &chaosv1.ChaosPolicy{}
-			err := k8sClient.Get(ctx, typeNamespacedName, resource)
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		key := types.NamespacedName{Namespace: p.Namespace, Name: p.Name}
+		reconcileOnce := func() {
+			result, err := controller.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal(reconcile.Result{}))
+		}
+		reconcileOnce()
+		Expect(k8sClient.Get(ctx, key, p)).To(Succeed())
+		Expect(p.Finalizers).To(ContainElement(chaosPolicyFinalizer))
+		Expect(posts).To(BeEmpty())
+		reconcileOnce()
+		Expect(posts).To(Receive(MatchJSON(`{"version":1,"policies":[{"type":"http","target":"/checkout","errorChance":0.5}]}`)))
+		Expect(k8sClient.Get(ctx, key, p)).To(Succeed())
+		Expect(p.Status.Phase).To(Equal("Applied"))
+		Expect(p.Status.LastAppliedTime).NotTo(BeNil())
 
-			By("Cleanup the specific resource instance ChaosPolicy")
-			Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
-		})
-		It("should successfully reconcile the resource", func() {
-			By("Reconciling the created resource")
-			controllerReconciler := &ChaosPolicyReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
-			}
-
-			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: typeNamespacedName,
-			})
-			Expect(err).NotTo(HaveOccurred())
-			// TODO(user): Add more specific assertions depending on your controller's reconciliation logic.
-			// Example: If you expect a certain status condition after reconciliation, verify it here.
-		})
+		Expect(k8sClient.Delete(ctx, p)).To(Succeed())
+		reconcileOnce()
+		Expect(posts).To(Receive(MatchJSON(`{"version":1,"policies":[]}`)))
+		Eventually(func() bool {
+			return apierrors.IsNotFound(k8sClient.Get(ctx, key, &chaosv1.ChaosPolicy{}))
+		}).Should(BeTrue())
 	})
 })
