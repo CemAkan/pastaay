@@ -5,10 +5,12 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Release-v2.3.1-stable.svg" alt="Release">
+  <img src="https://img.shields.io/badge/Release-v2.4.0-stable.svg" alt="Release">
   <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go" alt="Go Version">
   <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License">
 </p>
+
+[v2.4.0 release notes and operator upgrade instructions](docs/releases/v2.4.0.md)
 
 ## Core Architecture & Features
 
@@ -33,7 +35,7 @@
 
 ## Hot reloading & Reactivity
 
-The manager indexes policies by protocol. A lookup returns a shared read-only slice. Matching costs grow with the number of candidate rules. See [the paired HTTP study](benchmarks/jss_suite/PROTOCOL.md) for the workload and measurement boundaries.
+The manager indexes policies by protocol. A lookup returns a shared read-only slice. Matching costs grow with the number of candidate rules.
 
 <p align="center">
   <img src="docs/assets/hot_reload_demo.gif" width="850" alt="Pastaay Hot reloading Demonstration">
@@ -202,7 +204,7 @@ func main() {
 make -C operator install
 
 # Deploy the operator to your cluster
-make -C operator deploy IMG=<your-registry>/pastaay-operator:v2.3.1
+make -C operator deploy IMG=<your-registry>/pastaay-operator:v2.4.0
 ```
 
 ---
