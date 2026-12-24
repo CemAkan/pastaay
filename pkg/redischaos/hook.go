@@ -54,15 +54,19 @@ func missing(p *config.Policy, cmd redis.Cmder) bool {
 
 func (h *ChaosHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
-		if h.mgr.IsCommandIgnored("redis", cmd.Name()) {
-			return next(ctx, cmd)
-		}
-
 		policies := h.mgr.GetActivePolicies("redis")
+		checked := false
 		for i := range policies {
 			p := &policies[i]
 			if !matches(p.Target, cmd) {
 				continue
+			}
+
+			if !checked {
+				if h.mgr.IsCommandIgnored("redis", cmd.Name()) {
+					return next(ctx, cmd)
+				}
+				checked = true
 			}
 
 			metricTag := p.MetricTag

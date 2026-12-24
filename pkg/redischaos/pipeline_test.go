@@ -66,3 +66,28 @@ func TestPipelineMissPreservesFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSingleCommandExclusions(t *testing.T) {
+	mgr := config.NewManager(&config.PastaayConfig{
+		Version: 1, EnableDefaultIgnored: true,
+		IgnoredCommands: map[string][]string{"redis": {"get"}},
+		Policies: []config.Policy{
+			{Type: "redis", Target: "get:other", ErrorChance: 1},
+			{Type: "redis", Target: "all", ErrorChance: 1},
+		},
+	})
+	calls := 0
+	run := NewChaosHook(mgr).ProcessHook(func(context.Context, redis.Cmder) error {
+		calls++
+		return nil
+	})
+	for _, verb := range []string{"ping", "get", "set"} {
+		err := run(t.Context(), redis.NewCmd(t.Context(), verb, "item"))
+		if (err != nil) != (verb == "set") {
+			t.Errorf("%s: %v", verb, err)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("dispatched %d commands", calls)
+	}
+}
