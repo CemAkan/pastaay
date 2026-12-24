@@ -6,6 +6,8 @@ builds:
     dir: ./cmd/pastaayctl
     main: .
     flags: [-mod=readonly]
+    ldflags:
+      - -s -w -X github.com/CemAkan/pastaay/cmd/pastaayctl/cmd.version={{ .Tag }}
     binary: pastaayctl
     env:
       - CGO_ENABLED=0

@@ -13,6 +13,7 @@ import (
 )
 
 var (
+	version     = "dev"
 	targetURL   string
 	authToken   string
 	outputJSON  bool
@@ -40,10 +41,11 @@ const splash = `
    ╚═╝     ╚═╝  ╚═╝╚══════╝   ╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝   ╚═╝   `
 
 var rootCmd = &cobra.Command{
-	Use:   "pastaayctl",
-	Short: "Enterprise Chaos Orchestrator",
+	Use:     "pastaayctl",
+	Version: version,
+	Short:   "Enterprise Chaos Orchestrator",
 
-	Long: cCyan + splash + cReset + "\n\n" + cGray + "Neural Link established for Pastaay Engine v2.0.\n\"Nature doesn't recognize good and evil... only balance and imbalance.\"" + cReset,
+	Long: cCyan + splash + cReset + "\n\n" + cGray + "pastaayctl " + version + "\n\"Nature doesn't recognize good and evil... only balance and imbalance.\"" + cReset,
 	Run: func(cmd *cobra.Command, args []string) {
 		cmd.Help()
 	},
