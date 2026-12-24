@@ -1,13 +1,11 @@
+version: 2
 project_name: pastaayctl
-
-before:
-  hooks:
-    - go mod tidy
 
 builds:
   - id: pastaayctl
     dir: ./cmd/pastaayctl
-    main: ./main.go
+    main: .
+    flags: [-mod=readonly]
     binary: pastaayctl
     env:
       - CGO_ENABLED=0
@@ -20,18 +18,18 @@ builds:
       - arm64
 
 archives:
-  - format: tar.gz
+  - formats: [tar.gz]
     name_template: >-
       {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
     format_overrides:
       - goos: windows
-        format: zip
+        formats: [zip]
 
 checksum:
   name_template: 'checksums.txt'
 
 snapshot:
-  name_template: "{{ incpatch .Version }}-next"
+  version_template: "{{ incpatch .Version }}-next"
 
 changelog:
   sort: asc
@@ -45,5 +43,5 @@ release:
   github:
     owner: CemAkan
     name: pastaay
-  draft: false
+  draft: true
   prerelease: auto
