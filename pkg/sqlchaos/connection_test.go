@@ -178,3 +178,25 @@ func TestTxPassThrough(t *testing.T) {
 		t.Fatal("rollback not forwarded")
 	}
 }
+
+func TestStatementNormalization(t *testing.T) {
+	mgr := config.NewManager(&config.PastaayConfig{
+		Version: 1, EnableDefaultIgnored: true,
+		Policies: []config.Policy{{Type: "sql", Target: "orders", ErrorChance: 1}},
+	})
+	for _, tc := range []struct {
+		query string
+		hit   bool
+	}{
+		{"/* migration */ CREATE TABLE orders (id int)", false},
+		{"SELECT id FROM catalog /* orders */", false},
+		{" (select id from ORDERS); ", true},
+		{"-- query\nSELECT id FROM orders", true},
+		{"SELECT id FROM backorders", false},
+	} {
+		_, err := applySQLChaos(t.Context(), mgr, tc.query)
+		if (err != nil) != tc.hit {
+			t.Errorf("query %q: %v", tc.query, err)
+		}
+	}
+}

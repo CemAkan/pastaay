@@ -46,28 +46,23 @@ func checkStatement(ctx context.Context, mgr *config.Manager, rawQuery, preClean
 	if mgr == nil || ctx.Value(chaosKey{}) != nil {
 		return ctx, nil
 	}
-	if rawQuery != "" {
-		if mgr.IsCommandIgnored("sql", rawQuery) {
-			return ctx, nil
-		}
-	} else if mgr.IsCleanCommandIgnored("sql", preCleaned) {
-		return ctx, nil
-	}
-
 	policies := mgr.GetActivePolicies("sql")
 	if len(policies) == 0 {
 		return ctx, nil
 	}
 
-	var fastTrimmed string
-	needsLex := !preLexed
-	if rawQuery != "" && !preLexed {
-		fastTrimmed, needsLex = config.TrimSQL(rawQuery)
-	} else if preLexed {
-		fastTrimmed = preCleaned
-		needsLex = false
+	// The exclusion check and policy matcher use the same normalized statement.
+	query := preCleaned
+	var needsLex bool
+	if !preLexed {
+		query, needsLex = config.TrimSQL(rawQuery)
+		if needsLex {
+			query = config.CleanSQLCommand(rawQuery)
+		}
 	}
-	lazyClean := preCleaned
+	if mgr.IsCleanCommandIgnored("sql", query) {
+		return ctx, nil
+	}
 
 	currentCtx := ctx
 	shieldApplied := false
@@ -78,16 +73,9 @@ func checkStatement(ctx context.Context, mgr *config.Manager, rawQuery, preClean
 		if strings.EqualFold(p.Target, "ALL") || strings.EqualFold(p.Target, "DATABASE") {
 			matched = true
 		} else if !needsLex && p.FastWordTarget != "" {
-			matched = config.ContainsWordFoldASCII(fastTrimmed, p.FastWordTarget)
+			matched = config.ContainsWordFoldASCII(query, p.FastWordTarget)
 		} else if p.CompiledRegex != nil {
-			if lazyClean == "" {
-				if needsLex {
-					lazyClean = config.CleanSQLCommand(rawQuery)
-				} else {
-					lazyClean = fastTrimmed
-				}
-			}
-			matched = p.CompiledRegex.MatchString(lazyClean)
+			matched = p.CompiledRegex.MatchString(query)
 		}
 		if !matched {
 			continue
