@@ -12,7 +12,7 @@ The **Pastaay Kubernetes Operator** extends the Kubernetes API by introducing th
 
 Pastaay is built with a decoupled architecture. The core Chaos Engine operates directly alongside your application datastores and message brokers, while the **Pastaay Operator** lives in the Kubernetes control plane.
 
-The Operator utilizes the Kubernetes Controller-Runtime to constantly monitor the cluster for `ChaosPolicy` objects. Upon detection, it instantly translates the declarative Kubernetes YAML into Pastaay's proprietary JSON payload and injects it into the Engine's authenticated webhook.
+The reconciler sends all non-expired, non-deleting policies from one configured namespace as a single JSON document. Each successful update replaces the responding engine’s configuration.
 
 ```mermaid
 sequenceDiagram
@@ -23,7 +23,7 @@ sequenceDiagram
 
     User->>K8s: kubectl apply -f chaospolicy.yaml
     K8s->>Op: Trigger Reconcile Event
-    Op->>Op: Parse ChaosPolicy Spec
+    Op->>Op: Collect active specs in scope
     Op->>Engine: POST /chaos/webhook (Wrapped JSON Payload)
     Engine-->>Op: 200 OK (Acknowledged)
     Op->>K8s: Update Resource Status (Phase: Applied)
@@ -38,7 +38,7 @@ A `ChaosPolicy` allows you to define targeted fault injections declaratively.
 
 ### Anatomy of a ChaosPolicy
 
-Below is an example of a policy designed to inject a 50% error rate into any global SQL database connection:
+Below is an example of a policy designed to inject a 50% error rate into eligible SQL statements:
 
 ```yaml
 apiVersion: chaos.pastaay.io/v1
@@ -65,21 +65,21 @@ spec:
 | `errorChance` | Optional | Float (0.0 to 1.0). Probability of injecting a synthetic error. |
 | `errorCode` | Optional | Integer. Custom status code for HTTP or gRPC (e.g., `503`, `14`). |
 | `errorBody` | Optional | String. Custom payload returned during an error. |
-| `dropConnection` | Optional | Boolean. Forcefully severs the TCP connection (Supported by specific drivers). |
-| `duration` | Optional | Total timeout before triggering an removal of the expired policy. |
+| `dropConnection` | Optional | Boolean. Can reject new driver connections or signal a broker drop. |
+| `duration` | Optional | Experiment duration from first application, for example `45s`. |
 
 ---
 
 ## 3. Installation & Deployment
 
-The operator requires a running Kubernetes cluster (v1.11.3+) and the `kubectl` CLI.
+Run the following commands from the repository root with Go 1.25.7 or newer, Make, kubectl and a disposable test cluster.
 
 ### Step 3.1: Install the CRDs
 
 First, register the `ChaosPolicy` Custom Resource Definition with your cluster:
 
 ```bash
-make install
+make -C operator install
 ```
 
 ### Step 3.2: Configure the Engine Endpoint
@@ -94,22 +94,22 @@ export PASTAAY_ENGINE_URL="http://localhost:2112/chaos/webhook"
 ```
 
 * **For In-Cluster Deployment:**
-  By default, the operator falls back to `http://pastaay-engine.default.svc.cluster.local:2112/chaos/webhook`. If your engine is deployed in a different namespace or service, modify the deployment manifest (`config/manager/manager.yaml`) to inject the correct `PASTAAY_ENGINE_URL`.
+  Set `PASTAAY_ENGINE_NAMESPACE` to the policy namespace (default `default`). The webhook defaults to `http://pastaay-engine.<namespace>.svc.cluster.local:2112/chaos/webhook`. Overriding its URL does not change the namespace. Supply `PASTAAY_WEBHOOK_TOKEN` from a Secret matching the engine.
 
 ### Step 3.3: Run the Operator
 
 **To run locally (outside the cluster for debugging):**
 
 ```bash
-make run
+make -C operator run
 ```
 
 **To deploy inside the cluster:**
 Build the docker image and push it to your registry, then deploy via Kustomize:
 
 ```bash
-make docker-build docker-push IMG=<your-registry>/pastaay-operator:v1.0.0
-make deploy IMG=<your-registry>/pastaay-operator:v1.0.0
+make -C operator docker-build docker-push IMG="${IMG:?Set the operator image}"
+make -C operator deploy IMG="${IMG:?Set the operator image}"
 ```
 
 ---
@@ -119,13 +119,13 @@ make deploy IMG=<your-registry>/pastaay-operator:v1.0.0
 Once the operator is running, apply a policy to the cluster:
 
 ```bash
-kubectl apply -f operator/config/samples/chaos_v1_chaospolicy.yaml
+kubectl -n "${PASTAAY_ENGINE_NAMESPACE:-default}" apply -f operator/config/samples/chaos_v1_chaospolicy.yaml
 ```
 
 Check the status of your policy. The Operator natively updates the status subresource to confirm successful synchronization with the Pastaay Engine.
 
 ```bash
-kubectl get chaospolicy k8s-db-attack -o yaml
+kubectl -n "${PASTAAY_ENGINE_NAMESPACE:-default}" get chaospolicy k8s-db-attack -o yaml
 ```
 
 **Expected Output (Truncated):**
@@ -136,16 +136,16 @@ status:
   phase: Applied
 ```
 
-If the phase reads `Applied`, the Engine has actively loaded the policy into memory. If the Engine is unreachable or rejects the payload due to validation rules, the Operator will backoff and retry seamlessly.
+Applied records an HTTP 200 from one engine. Verify each replica separately. A positive duration starts at first application. Editing a policy does not restart that clock. Expiry sends the remaining set and marks the object Expired after acknowledgement. Invalid durations are logged and do not schedule expiry.
 
 ---
 
 ## 5. Security & Isolation
 
-The Pastaay Operator strictly adheres to the Principle of Least Privilege:
+The manager deployment and policy namespace are separate settings.
 
-* **Namespaced Execution:** The operator executes within the restricted `operator-system` namespace.
-* **RBAC Boundaries:** The auto-generated Role-Based Access Control (`config/rbac`) ensures the controller only has permissions to `GET`, `LIST`, `WATCH`, and `UPDATE` its own `ChaosPolicy` resources. It does not require broad cluster-admin privileges to interact with your workload pods.
+* **Namespaced execution:** The default deployment uses `operator-system`. Reconciliation is filtered by `PASTAAY_ENGINE_NAMESPACE`.
+* **RBAC:** The supplied ClusterRole grants access to policies and their status. Review bindings separately from the namespace filter.
 
 ---
 
@@ -173,7 +173,7 @@ Follow these steps to verify both the dual-casing hybrid engine and the finalize
 From the repository root, use the sample only in an isolated test namespace managed by this operator. It injects SQL errors with probability 0.5.
 
 ```bash
-kubectl apply -f operator/config/samples/chaos_v1_chaospolicy.yaml
+kubectl -n "${PASTAAY_ENGINE_NAMESPACE:-default}" apply -f operator/config/samples/chaos_v1_chaospolicy.yaml
 ```
 
 * The finalizer remains in place on a failed POST. Restore the engine endpoint to complete rollback.
@@ -183,7 +183,7 @@ kubectl apply -f operator/config/samples/chaos_v1_chaospolicy.yaml
 Terminate the ongoing chaos experiment by dropping the custom resource:
 
 ```bash
-kubectl delete chaospolicy k8s-db-attack
+kubectl -n "${PASTAAY_ENGINE_NAMESPACE:-default}" delete chaospolicy k8s-db-attack --timeout=60s
 ```
 
 Deletion can block if the engine cannot acknowledge the new policy set. The operator retries after 30 seconds. Check the engine URL, namespace and webhook response before retrying the experiment. Verify the remaining policies on each replica.
@@ -195,4 +195,3 @@ Deletion can block if the engine cannot acknowledge the new policy set. The oper
 <p align="center">
   <img src="assets/common_footer.gif" alt="Pastaay Bottom Banner">
 </p>
-

@@ -4,7 +4,7 @@
 
 # The Web Console 
 
-Pastaay features a built-in, air-gapped Web Console for real-time kinetic observability and rapid policy orchestration. Served directly from the engine's embedded filesystem at `:2112/console` -- zero external dependencies, no Node.js, no React. All documentation and diagrams are rendered from memory via `marked.js` and `mermaid.js`, version-locked to your engine release.
+The demo serves the console at `http://localhost:2112/console`. Templates and guides are embedded in the binary. Some JavaScript and styling dependencies load from CDNs.
 
 ---
 
@@ -16,7 +16,7 @@ Pastaay features a built-in, air-gapped Web Console for real-time kinetic observ
 
 The dashboard is a modular drag-and-drop grid. Add, remove, expand, or reorder panels via the `+ Add Panel` dropdown. Layout persists in `localStorage`.
 
-**Engine Status Bar** -- Top bar showing live sensor count, active policy count, and an emergency `HALT EXPERIMENTS` button that clears all policies via `POST /api/rollback`.
+**Engine Status Bar** -- Top bar showing live sensor count, active policy count, and an emergency `HALT EXPERIMENTS` button that clears all policies via `POST /console/api/rollback`.
 
 <br>
 
@@ -26,9 +26,9 @@ The dashboard is a modular drag-and-drop grid. Add, remove, expand, or reorder p
   <img src="assets/panel_velocity.png" width="500" alt="Global Fault Velocity">
 </p>
 
-**Main:** Line chart of total fault injection rate (req/s) across all targets. 30-point sliding window, ECharts-powered. Reads `pastaay_injected_faults_total` from the engine's Prometheus `DefaultGatherer` at 2-second intervals.
+**Main:** Line chart of total fault injection rate (events/s) across all targets. 30-point sliding window, ECharts-powered. Reads `pastaay_injected_faults_total` from the engine's Prometheus `DefaultGatherer` at 2-second intervals.
 
-**Details sidebar:** Current velocity (req/s), peak velocity, and tick delta with color-coded trend indicator.
+**Details sidebar:** Current velocity (events/s), peak velocity, and tick delta with color-coded trend indicator.
 
 <br>
 
@@ -50,7 +50,7 @@ The dashboard is a modular drag-and-drop grid. Add, remove, expand, or reorder p
   <img src="assets/panel_journal.png" width="500" alt="System Output Journal">
 </p>
 
-**Main:** Lock-free circular log viewer (600-line buffer, threshold eviction). Hierarchical filtering (Pod > Protocol > Method) via popover menu, text search, and live/pause toggle.
+**Main:** Journal viewer backed by a 256-entry server ring. Hierarchical filtering (Pod > Protocol > Method) via popover menu, text search, and live/pause toggle.
 
 **Details sidebar (click any log line):** Structured payload decryption panel showing parsed JSON, Trace ID, Span ID, timestamp, and a **View in Jaeger** button when trace context is present.
 
@@ -81,8 +81,8 @@ graph TB
 
     subgraph CYCLE["Probe Cycle - every N ms"]
         direction TB
-        P -->|"1. POST /api/probe"| E
-        E -->|"2. HTTP GET 10s"| T
+        P -->|"1. POST /console/api/probe"| E
+        E -->|"2. HTTP GET 5s"| T
         T -->|"3. Response"| E
         E -->|"4. status, elapsed, error"| P
         P -->|"latency below T"| SAT["Satisfied"]
@@ -103,7 +103,7 @@ graph TB
     class H,SAT,TOL,FRU,APX,HUD result
 ```
 
-`_probeOnce()` fires at configurable interval (default 1000ms), round-robin over comma-separated URLs. Protected by `_inflight` guard, viewport visibility pause, and AbortController with 5s timeout.
+`_probeOnce()` fires at configurable interval (default 1000ms), round-robin over comma-separated URLs. Protected by `_inflight` guard, viewport visibility pause, and AbortController with a timeout of at least 5 seconds or three intervals, whichever is longer.
 
 ### Key Concepts
 
@@ -115,11 +115,11 @@ graph TB
 | **Tolerating** | T <= response time < 4T | User noticed slowness but could complete their task. |
 | **Frustrated** | Response time >= 4T, or error | User abandoned or couldn't complete their task. |
 
-The Apdex score = (Satisfied + Tolerating/2) / Total * 100. A score of 100 means all requests were fast; 0 means all failed.
+Apdex is 100 × (satisfied + tolerating / 2) / total. A score of zero means all observations were classified as frustrated.
 
 **EMA (Exponential Moving Average):** Smooths the Apdex score over time to filter out noise. A low alpha (0.05) reacts slowly -- good for stable systems. A high alpha (0.50) tracks rapid changes -- good during active chaos experiments.
 
-**Fault Velocity:** The rate at which chaos faults are being injected, measured in requests per second. Spikes indicate your policies are actively hitting targets.
+**Fault Velocity:** The rate at which chaos faults are being injected, measured in events per second. Spikes indicate your policies are actively hitting targets.
 
 **Blast Radius:** The set of services affected by your chaos policies. The matrix shows which targets are taking the most damage across error, latency, and connection-drop dimensions.
 
@@ -163,7 +163,7 @@ graph TB
     V -->|"Yes"| VAL["4. Multi-phase Validation<br/>bounds, atomic batch"]
     VAL -->|"atomic swap"| M
     VAL -->|"200 OK"| U
-    V -->|"No"| REJ["401 / 400<br/>Rejected"]
+    V -->|"No"| REJ["401 / 503<br/>Rejected"]
     REJ -->|"Error"| U
 
     classDef actor fill:#e3edf7,stroke:#6b9bc4,stroke-width:1px,color:#1a2332,rx:4
@@ -176,7 +176,7 @@ graph TB
     class REJ danger
 ```
 
-Select Protocol, Target, Error Chance, and Latency from dropdowns. `js-yaml` generates V1-compliant YAML in real-time. Deployment goes through `POST /chaos/webhook` with `X-Pastaay-Token`, verified via `ConstantTimeCompare`. Safety bounds enforced: latency <= 60s, RAM <= 4096MB. Invalid batches rejected atomically via `errors.Join`, preserving last-known-good config.
+Select Protocol, Target, Error Chance, and Latency from dropdowns. `js-yaml` generates V1-compliant YAML in real-time. Deployment goes through `POST /chaos/webhook` with `X-Pastaay-Token`, verified via `ConstantTimeCompare`. Safety bounds enforced: latency up to 1 hour, RAM chunks up to 4,096 MiB. Invalid batches rejected atomically via `errors.Join`, preserving last-known-good config.
 
 ---
 
@@ -188,9 +188,9 @@ Select Protocol, Target, Error Chance, and Latency from dropdowns. `js-yaml` gen
 
 AI-powered assistant that analyzes live telemetry and generates chaos configurations from natural language prompts (e.g. "inject 500ms latency on /api/checkout for 30% of traffic").
 
-**Flow:** Prompt + API key -> `POST /api/oracle` -> LLM (DeepSeek, Gemini, Claude, GPT) -> extracted YAML -> one-click deploy via `/chaos/webhook`.
+**Flow:** Prompt + provider -> `POST /console/api/oracle` -> LLM (DeepSeek, Gemini, Claude, GPT) -> extracted YAML -> one-click deploy via `/chaos/webhook`.
 
-Current engine config and Prometheus metrics are injected as context for context-aware suggestions. DEFCON intensity slider controls aggressiveness. Toggle the Oracle panel from the sidebar; requires a valid LLM API key.
+The server uses its configured provider key. Review the prompt and context before submitting. Generated YAML still requires a deployment action.
 
 ---
 
@@ -200,10 +200,10 @@ All endpoints under `/console/api/`. Authenticated endpoints require `X-Pastaay-
 
 | Endpoint | Method | Auth | Description |
 |:---|:---|:---|:---|
-| `/console/api/state` | GET | Token | Engine state, active policies, sensor status, logs snapshot |
+| `/console/api/state` | GET | Token | Configured policies, header filters, warm-up, exclusions, sensor status and logs |
 | `/console/api/metrics` | GET | Token | Prometheus `pastaay_injected_faults_total` time-series |
 | `/console/api/probe` | POST | Token | Server-side URL probe -- `{url}`, returns `{status, elapsed_ms, error}` |
-| `/console/api/plan` | POST | Token | Validate YAML through the security guard linter |
+| `/console/api/plan` | POST | Token | Estimate policy risk without applying the configuration |
 | `/console/api/oracle` | POST | Token | AI SRE Copilot -- generate chaos configs from natural language |
 | `/console/api/rollback` | POST | Token | Emergency abort -- clear all policies |
 | `/console/api/discover` | GET | Token | List unique targets from Prometheus fault metrics |

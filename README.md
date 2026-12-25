@@ -10,18 +10,22 @@
   <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License">
 </p>
 
-[v2.4.0 release notes and operator upgrade instructions](docs/releases/v2.4.0.md)
+<p align="center">
+  <a href="#quick-start"><img src=".github/readme/quick-start.svg" alt="Quick start" height="40"></a>
+  <a href="#documentation"><img src=".github/readme/guides.svg" alt="Documentation" height="40"></a>
+  <a href="docs/releases/v2.4.0.md"><img src=".github/readme/release.svg" alt="Release notes" height="40"></a>
+</p>
 
 ## Core Architecture & Features
 
 **The Chaos Engine**
 * **Universal Interceptors:** Native fault injection for Kafka, RabbitMQ, HTTP, gRPC, SQL, MongoDB, and Redis.
-* **Resource Sabotage:** Simulate CPU starvation and memory leaks with guaranteed cleanup via the Amnesia Protocol.
-* **Security Hardened:** Constant time token verification, memory bounded payload processing (`io.LimitReader`), and native evasion protection.
+* **Resource Sabotage:** Simulate CPU and memory pressure with cancellable workers.
+* **Webhook protection:** Token verification and a 1 MiB read limit on policy updates.
 * **gRPC streams:** Pin a decision per policy or sample on each message.
 
 **Control & Observability**
-* **AI SRE Copilot (Oracle):** Native multi LLM integration (Gemini, Claude, GPT) that autonomously analyzes live telemetry to generate and inject optimal chaos configurations.
+* **AI SRE Copilot (Oracle):** Review generated YAML before applying it through the CLI or console.
 * **Kinetic Control Plane:** Fleet wide orchestration via the **`pastaayctl`** CLI, featuring imperative strikes, SLA guarded autopilot, and real time telemetry dashboards.
 * **Distributed Tracing:** OpenTelemetry spans on injected faults, with optional OTLP export.
 * **Self aware Sensors:** Real time health monitoring and asynchronous telemetry for remote control providers.
@@ -29,7 +33,7 @@
 
 **Cloud native & GitOps**
 * **Kubernetes Native:** Seamlessly manage chaos via Custom Resource Definitions (`ChaosPolicy`) powered by the Pastaay Operator.
-* **GitOps Ready:** Full reference architectures for ArgoCD and Flux with autonomous rollbacks powered by the new `duration` spec.
+* **GitOps Ready:** Manage policies through Argo CD. The operator reconciles the remaining set on expiry.
 * **CI/CD Integration:** Native GitHub Action (`pastaay-strike`) to execute SLA guarded chaos experiments directly in your pipelines.
 ---
 
@@ -47,13 +51,13 @@ The manager indexes policies by protocol. A lookup returns a shared read-only sl
 
 Pastaay attaches spans to the request context when injecting faults. Export and sampling depend on the configured provider.
 
-To enable tracing, configure the following environment variable on your host application:
+The integration demo reads the following settings. In your own service, pass the collector endpoint to `tracing.InitProvider`.
 
 | Environment Variable | Description | Example |
 | :--- | :--- | :--- |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | The gRPC endpoint of your OTel Collector. If left empty, tracing safely defaults to the default no-op provider. | `http://otel-collector:4317` |
 | `PASTAAY_WEBHOOK_TOKEN` | Shared secret for webhook API and web console. When set, all `/console/api/*` and `/chaos/webhook` routes require `X-Pastaay-Token` header. | `my-secret-token` |
-| `PASTAAY_DEV_ALLOW_NO_TOKEN` | Set to `1` to skip token auth on protected routes. Only for local development. Never set in production. | `1` |
+| `PASTAAY_DEV_ALLOW_NO_TOKEN` | Set to `1` to allow access when no token is configured. Only for local development. Never set in production. | `1` |
 
 ### Export costs
 Export runs asynchronously. Creating spans, updating metrics and recording events still take time and can allocate memory.
@@ -62,10 +66,10 @@ Export runs asynchronously. Creating spans, updating metrics and recording event
 
 ## Policy lookup
 
-Pastaay is built to survive high throughput data streams. Our core evaluator guarantees **O(1)** policy lookups and **0 Bytes** of memory allocation per operation, ensuring your application never suffers from Garbage Collection (GC) spikes.
+The manager indexes policies by protocol. Each wrapper checks the relevant rules. The broker benchmark below shows one measured path. Other workloads can allocate memory and incur additional matching costs.
 
 <p align="center">
-  <img src="docs/assets/benchmark.png" alt="Pastaay Zero Allocation Benchmark">
+  <img src="docs/assets/benchmark.png" alt="Broker evaluator benchmark">
 </p>
 
 ---
@@ -80,13 +84,13 @@ Pastaay is a continuously evolving enterprise chaos engineering suite. Our devel
 
 | Phase              | Theme | Architecture Goals |
 |:-------------------| :--- | :--- |
-| **Current (v2.3)** | **Web Console** | Centralized web dashboard for direct fleet management, visual impact analysis, and interactive documentation. |
-| **Next**           | **CEL driven Rule Engine** | **Dynamic Evaluation:** Integrating Google's Common Expression Language (CEL) to allow complex, AST-compiled conditional chaos rules (e.g., payload limits, header regex) with zero allocation overhead. |
+| **Current (v2.4.0)** | **Driver and operator updates** | Redis key selection, pipeline handling, gRPC stream decisions and namespace-scoped rollback. |
+| **Next**           | **CEL driven Rule Engine** | **Dynamic Evaluation:** Integrating Google's Common Expression Language (CEL) to allow complex, AST-compiled conditional chaos rules (e.g., payload limits, header regex) in a future version. |
 | **Future**         | **Trace aware Injection** | **context propagated Chaos:** Leveraging OpenTelemetry Baggage to inject faults based on the complete distributed request journey, targeting specific end-to-end transaction flows across the fleet. |
 
 ## Web Console
 
-Pastaay v2.3 introduces a fully client side **Web Console**, a real time observability hub served directly from the engine's embedded filesystem at `http://localhost:2112/console`. No external dependencies, no Node.js, no React.
+The integration demo serves the **Web Console** at `http://localhost:2112/console`. Go embeds the templates, guides and static files. Some browser libraries load from CDNs.
 
 <p align="center">
   <img src="docs/assets/web_console_demo.gif" width="850" alt="Pastaay Web Console Demo">
@@ -94,9 +98,9 @@ Pastaay v2.3 introduces a fully client side **Web Console**, a real time observa
 
 **Telemetry Panels**, A modular, drag and drop grid with persistent layout:
 
-* **Global Fault Velocity:** Real time line chart of total fault injection rate (req/s). Powered by ECharts, reading `pastaay_injected_faults_total` directly from the engine's Prometheus gatherer.
+* **Global Fault Velocity:** Real time line chart of total fault injection rate (events/s). Powered by ECharts, reading `pastaay_injected_faults_total` directly from the engine's Prometheus gatherer.
 * **Blast Radius Matrix:** Stacked bar chart correlating errors, latency spikes, and dropped connections across the top 5 most targeted services.
-* **System Output Journal:** Lock free circular log viewer with hierarchical filtering (Pod → Protocol → Method), text search, live/pause toggle, and click to decrypt payload tracing. Streams Kubernetes pod logs via the Watch API.
+* **System Output Journal:** Filter events by pod and protocol, inspect trace IDs and view Kubernetes pod logs when configured.
 * **Resilience Probe:** Apdex based health monitor probing target URLs through a **server side proxy** (`POST /console/api/probe`) to bypass CORS. Features multi target round robin, EMA smoothed scoring, adjustable thresholds, and clickable diagnostic popovers.
 
 **Key Capabilities:**
@@ -107,31 +111,37 @@ Pastaay v2.3 introduces a fully client side **Web Console**, a real time observa
 
 **Additional Views:**
 
-* **Builder**: Visual policy configurator with type specific sabotage fields (gRPC stream modes, RAM chunks, CPU throttles). Generates YAML payloads validated by a blast radius guard.
-* **Oracle**: AI SRE Copilot: paste infrastructure context and let LLMs autonomously generate optimal chaos configurations.
-* **Docs**: Interactive documentation with full text search, navigation tree, and API reference.
+* **Builder**: Preview YAML and estimate risk before deployment. Editing preserves loaded header filters, warm-up and command exclusions.
+* **Oracle**: Review policy suggestions generated from the prompt and supplied context.
+* **Docs**: Browse the embedded guides and diagrams from the sidebar.
 
-> **Full architecture, API reference & diagnostic field docs:** [docs/web_console.md](docs/web_console.md)
+<p align="center">
+  <a href="docs/web_console.md"><img src=".github/readme/web-console.svg" alt="Web console" height="40"></a>
+</p>
 
 ---
 
 ## Documentation
 
-Dive deep into Pastaay's mechanics using our official documentation:
-* [The Configuration Guide](docs/configuration.md) - Learn how to write policies, target endpoints, and control the blast radius.
-* [Architecture & Engine](docs/architecture.md) - Understand how the Policy Engine achieves zero latency lookups, and how we solved deep OS/Compiler integration constraints.
-* [Remote Control & Cloud native Sensors](docs/remote_control.md) - Learn how to securely control chaos across massive fleets via Redis, Kubernetes, or Webhooks.
-* [pastaayctl: Kinetic Control Plane Reference](docs/pastaayctl.md) - Master the CLI to orchestrate fleet wide chaos, run SLA guarded autopilot experiments, and monitor real time kinetic impact.
-* [Pastaay Kubernetes Operator](docs/operator.md) - Learn how to deploy the operator and manage chaos natively using Kubernetes CRDs.
-* [GitOps & CI/CD Integrations](examples/gitops/README.md) - Reference architectures for declarative chaos management via ArgoCD and pipeline automation.
-* [Web Console](docs/web_console.md) - Explore the centralized dashboard for fleet management and impact visualization.
+<p align="center">
+  <a href="docs/configuration.md"><img src=".github/readme/configuration.svg" alt="Configuration" height="40"></a>
+  <a href="docs/architecture.md"><img src=".github/readme/architecture.svg" alt="Architecture" height="40"></a>
+  <a href="docs/remote_control.md"><img src=".github/readme/remote.svg" alt="Remote control" height="40"></a>
+  <a href="docs/pastaayctl.md"><img src=".github/readme/cli.svg" alt="pastaayctl" height="40"></a>
+</p>
+<p align="center">
+  <a href="docs/operator.md"><img src=".github/readme/operator.svg" alt="Operator" height="40"></a>
+  <a href="examples/gitops/README.md"><img src=".github/readme/gitops.svg" alt="GitOps" height="40"></a>
+  <a href="docs/web_console.md"><img src=".github/readme/web-console.svg" alt="Web console" height="40"></a>
+  <a href="docs/releases/v2.4.0.md"><img src=".github/readme/release.svg" alt="Release notes" height="40"></a>
+</p>
 
 ---
 
 ##  Installation
 
 ```bash
-go get github.com/CemAkan/pastaay
+go get github.com/CemAkan/pastaay/pkg/ritual@65ba7672a3ed
 ```
 
 ---
@@ -174,7 +184,7 @@ import (
 )
 
 func main() {
-   // Load config & enable amnesia proof hot reload
+   // Load the configuration and watch for changes.
    cfg, err := config.LoadConfig("pastaay.yaml")
    if err != nil { log.Fatal(err) }
    cfgManager := config.NewManager(cfg)
@@ -183,7 +193,7 @@ func main() {
    defer stop()
 
    // Start Prometheus metrics server
-   go metrics.StartServer(context.Background(), ":2112")
+   metrics.StartServer(context.Background(), "127.0.0.1:2112")
 
    // Setup your standard router
    mux := http.NewServeMux()
@@ -193,9 +203,11 @@ func main() {
 
    // Wrap with Pastaay Chaos Middleware
    chaosHandler := ritual.Middleware(cfgManager)(mux)
-   http.ListenAndServe(":8080", chaosHandler)
+   log.Print(http.ListenAndServe("127.0.0.1:8080", chaosHandler))
 }
 ```
+
+Run `go run .` beside `pastaay.yaml`. After the ten-second warm-up, `curl -i http://127.0.0.1:8080/api/hello` returns 429. The MongoDB rule requires a separately instrumented MongoDB client.
 
 ### 3. Deploy the Operator (Optional, for Kubernetes environments):
 
@@ -204,7 +216,7 @@ func main() {
 make -C operator install
 
 # Deploy the operator to your cluster
-make -C operator deploy IMG=<your-registry>/pastaay-operator:v2.4.0
+make -C operator deploy IMG="${IMG:?Set IMG to a published operator image}"
 ```
 
 ---
@@ -213,9 +225,10 @@ make -C operator deploy IMG=<your-registry>/pastaay-operator:v2.4.0
 
 Pastaay ships with two distinct examples to help you understand both its integration mechanics and its real time reactivity.
 1. The Integration Demo
-   A complete, hardened microservice stack (URL Shortener API, PostgreSQL, Redis, MongoDB, Kafka, RabbitMQ) showing how to securely integrate Pastaay without race conditions.
+   A local integration stack for the URL shortener, databases and brokers. Use an isolated environment because the demo enables anonymous development access.
 
 ```bash
+go mod vendor
 cd examples/demo
 docker compose up -d --build
 docker compose logs -f app
@@ -223,14 +236,13 @@ docker compose logs -f app
 
 * **API:** `http://localhost:8080`
 * **Metrics:** `http://localhost:2112/metrics`
-* **Prometheus UI:** `http://localhost:9090`
-* **Grafana:** `http://localhost:3000`
+* **Web Console:** `http://localhost:2112/console`
+* **Jaeger:** `http://localhost:16686`
 
 <br>
 
 2. The TUI Visualizer (Vortex)
-   A standalone terminal user interface built to demonstrate Pastaay's amnesia proof hot reloading. This is the source of the GIF shown above.
-   cd examples/visualizer
+   The terminal visualizer demonstrates hot reloading in the GIF above.
 
 ```bash
 cd examples/visualizer
@@ -245,19 +257,25 @@ cd examples/visualizer
 
 Contributions from the community are always welcome❤️ Whether you are looking to build a new protocol interceptor, patch a core bug, or refine the documentation, your input is highly valued.
 
-Please read the [Contributing Guide](CONTRIBUTING.md) for detailed instructions on the development workflow, core architectural guidelines (including pointer safety and interceptor fallbacks), and how to submit a Pull Request.
+<p align="center">
+  <a href="CONTRIBUTING.md"><img src=".github/readme/contributing.svg" alt="Contributing" height="40"></a>
+</p>
 
 ---
 
 ##  License
 
-Pastaay is open source software licensed under the [MIT License](LICENSE).
+<p align="center">
+  <a href="LICENSE"><img src=".github/readme/license.svg" alt="MIT License" height="40"></a>
+</p>
 
 ---
 
 ## Read the Deep Dive
 
-[I Built a Chaos Engine That Goes Where No Tool Has Gone Before](https://medium.com/@cemakan/i-built-a-chaos-engineering-engine-that-goes-where-no-tool-has-gone-before-65d88fb141f3)
+<p align="center">
+  <a href="https://medium.com/@cemakan/i-built-a-chaos-engineering-engine-that-goes-where-no-tool-has-gone-before-65d88fb141f3"><img src=".github/readme/article.svg" alt="Read on Medium" height="40"></a>
+</p>
 
 16 sections covering every interceptor, the watcher, the guard, the Oracle prompt engineering, and the production bugs I hit along the way.
 
@@ -268,5 +286,3 @@ Pastaay is open source software licensed under the [MIT License](LICENSE).
 <p align="center">
   <img src="docs/assets/main_footer.png" alt="Pastaay QR Code">
 </p>
-
-

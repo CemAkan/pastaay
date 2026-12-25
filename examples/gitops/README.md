@@ -9,13 +9,13 @@ This directory contains reference architectures for deploying and managing Pasta
 ## Why GitOps for Chaos Engineering?
 In enterprise environments, executing chaos strikes manually via CLI is risky and un-auditable. By adopting GitOps:
 1. **Auditability:** Every chaos experiment is a Git commit. You know exactly *who* triggered it, *when*, and *why* (via Pull Request reviews).
-2. **Autonomous Rollback:** Combined with Pastaay's native `duration` spec, policies are applied by ArgoCD and seamlessly reverted by the Pastaay Operator once the experiment concludes.
+2. **Autonomous rollback:** At expiry the operator posts the remaining set and marks the object Expired after acknowledgement.
 3. **Disaster Recovery:** If a cluster goes down, your chaos scenarios remain safely version-controlled in Git.
 
 ## Quick Start (ArgoCD)
 1. Fork or create a repository for your Kubernetes manifests.
 2. Place your `ChaosPolicy` YAML files in a designated path (e.g., `chaos-engineering/production`).
-3. Apply the `argocd-application.yaml` to your cluster. ArgoCD will now continuously monitor your Git repository and synchronize the chaos policies directly to the Pastaay Operator.
+3. Replace the placeholder repository and path in `argocd-application.yaml`. Set `PASTAAY_ENGINE_NAMESPACE=pastaay-system` for the supplied manifests. Review pruning and self-healing before applying the Application. Verify the engine after sync and wait for the finalizer on deletion.
 
 <br>
 

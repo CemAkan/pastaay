@@ -49,7 +49,7 @@ graph LR
 
         subgraph IL ["INTERCEPTOR LAYER"]
             direction TB
-            I4["API Middleware<br/>(Webhook & Request)"]
+            I4["HTTP and gRPC middleware"]
             I4 ~~~ I1
             I1["Broker Middleware<br/>(Metadata Extraction)"]
             I1 ~~~ I2
@@ -62,12 +62,12 @@ graph LR
 
         subgraph CE ["CORE EVALUATOR & TRACING"]
             direction TB
-            E1{"O(1) Policy Lookup"}
+            E1{"Protocol policy lookup"}
             subgraph CE_RES ["Resource Sabotage Units"]
                 E4["<b>CPU Burner</b><br/>CPU work"]
                 E5["<b>RAM Leaker</b><br/>Page-Forcing"]
             end
-            E2["Lock-Free RNG"]
+            E2["math/rand/v2"]
             E3["Context Delayer"]
 
             T1(("<b>OpenTelemetry</b><br/>Batch Processor"))
@@ -99,10 +99,10 @@ graph LR
 %% ==========================================
 
 %% Control Plane to Engine (Clean Routing)
-    WC == "REST API / Webhook" ===> I4
-    OP == "K8s API -> Webhook" ===> I4
-    CTL == "HTTP/JSON Webhook" ===> I4
-    CTL == "Redis PubSub" ===> M1
+    WC ==>|Webhook| M1
+    OP ==>|Webhook| M1
+    CTL ==>|Webhook| M1
+    CTL ==>|Redis PubSub| M1
 
 %% Application Traffic to Interceptors
     D -.-> I4
@@ -116,15 +116,15 @@ graph LR
     I4 & I1 & I2 & I3 --> E1
 
 %% Evaluator reads Memory
-    E1 ==>|Reads| M1
+    E1 ==>|Reads| M2
 
 %% Sabotage to Host Resources
     E4 & E5 -.->|Sabotage| H
 
 %% File System to Memory
     F1 --> F2
-    F2 --> M2
-    M2 ==>|Updates| M1
+    F2 --> M1
+    M1 ==>|Publishes| M2
 
 %% Telemetry to Observability
     T1 ===>|gRPC / OTLP| O2
@@ -156,13 +156,13 @@ The Web Console and Resilience Probe architecture is documented in detail at **[
 
 ### Atomic Map Swap & Deterministic Evaluation
 
-To avoid re-parsing YAML on every request, the `config.Manager` pre-computes routing maps. It utilizes a **Deterministic Hash Engine** to ensure that stateful protocols, like gRPC streams, maintain consistency throughout their session lifecycle even during hot-reloads.
+The manager prepares protocol indexes, SQL expressions and canonical headers on update. An atomic pointer publishes the complete snapshot. Treat returned policy slices as read-only. Warm-up is measured from manager startup, with a completion flag per snapshot. A gRPC stream can reuse a pinned decision for an unchanged policy hash.
 
 ### Security Evasion Shields
 
 The engine includes multiple normalization layers to prevent chaos bypasses:
 
-* **Slash Normalization:** Aggressively strips multiple leading slashes (e.g., `////api/v1` becomes `api/v1`), ensuring ignored commands cannot be bypassed by malformed URLs.
+* **Slash normalization:** Exclusion checks skip leading slashes. HTTP target matching still uses the request path.
 * **SQL Delimiter Stripping:** Cleans standard SQL delimiters like `()`, `;`, and trailing whitespace. A query like `(SELECT 1);` is correctly identified for ignore-list matching.
 
 ### Probability sampling
@@ -179,7 +179,7 @@ Metric labels are capped at 64 bytes. Redis rules use the command verb without t
 ### Message Brokers (Kafka & RabbitMQ)
 
 * **Zero-Payload Strategy:** Interceptors ignore message bodies to avoid OOM crashes on megabyte-scale payloads. Only lightweight metadata (Topic/RoutingKey and Headers) is evaluated.
-* **Context-Aware Delays:** Instead of `time.Sleep()`, the engine uses context-aware `select` blocks. If the host application initiates a shutdown, chaos delays abort instantly.
+* **Context-Aware Delays:** Instead of `time.Sleep()`, the engine uses context-aware `select` blocks. Cancelling the supplied context interrupts the delay.
 
 ### SQL & NoSQL Drivers
 
@@ -193,27 +193,27 @@ Metric labels are capped at 64 bytes. Redis rules use the command verb without t
 
 ### Amnesia-Proof Watcher
 
-When dynamically reloading configs, standard editors often delete the original file inode. Pastaay's watcher natively traps `Rename/Remove` events and engages an asynchronous retry loop to re-attach to the new inode instantly.
+After a file event the watcher waits 300 ms and tries to reattach up to ten times. If a replacement is missing throughout the retry window, verify that the next edit reloads.
 
 ### Multi-Phase Validation (The Nihilist Guard)
 
 Remote and local payloads are subjected to strict validation before mutating engine memory:
 
-* **Safety Bounds:** Rejects `latency_duration` exceeding 60s and `ram_chunk_mb` exceeding 4096MB.
+* **Safety bounds:** Up to 1,024 policies, one hour per delay or RAM interval and 4,096 MiB per RAM chunk.
 * **Atomic Rollback:** If any rule in a batch fails validation, the entire update is rejected using `errors.Join`, maintaining the last-known-good state.
 
 ### Remote Sensor Hardening
-* **Kubernetes Watcher:** Implements a **5MB bounded JSON stream decoder**. By bypassing `io.ReadAll`, the engine prevents OOM (Out of Memory) spikes during massive ConfigMap rotations in large Kubernetes fleets.
-* **Redis Telemetry (Robust ACKs):** Asynchronous acknowledgments utilize `context.WithoutCancel(ctx)`. This ensures that even during a process `SIGTERM` shutdown, the final "Applied" signal has a 2-second grace period to reach the control plane before the TCP connection is severed.
+* **Kubernetes watcher:** The JSON decoder reads up to 5 MiB of the API response.
+* **Redis acknowledgements:** Publication runs asynchronously with a two-second timeout. Acknowledgements can be lost.
 
 ---
 
 ## 4. Resource Sabotage Units
 
-Pastaay manipulates the host environment using low-level stressors with guaranteed cleanup:
+The resource monitor checks active rules every two seconds and cancels the previous workers when the aggregate policy hash changes.
 
-* **Demand Paging Evasion:** Standard RAM allocations are lazy. Pastaay forces physical allocation by writing to every 4KB page boundary.
-* **Amnesia Protocol:** Resource goroutines use local pools. Upon context cancellation, pointers are nulled and `runtime.GC()` is manually invoked for immediate memory reclamation.
+* **Page allocation:** The RAM worker touches each system page. Workers share a 4,096 MiB budget.
+* **Cleanup:** On cancellation, workers release references and request garbage collection. Resident memory can decline later.
 
 ---
 
@@ -221,7 +221,7 @@ Pastaay manipulates the host environment using low-level stressors with guarante
 
 ### Standardized Labeling
 
-All faults are reported to Prometheus using a standardized `protocol:target` labeling convention (e.g., `sql:database`, `grpc:/pb.Svc/Method`). This prevents data fragmentation in multi-protocol dashboards.
+Instrumented fault counters are reported to Prometheus using a standardized `protocol:target` labeling convention (e.g., `sql:database`, `grpc:/pb.Svc/Method`). This prevents data fragmentation in multi-protocol dashboards.
 
 ### Distributed Tracing (OpenTelemetry)
 
@@ -238,12 +238,12 @@ Pastaay includes a senior-grade control plane designed to manage the lifecycle o
 
 ### pastaayctl (CLI Orchestrator)
 * **Imperative Strikes:** Bypasses YAML overhead for rapid testing via direct flags.
-* **SLA-Guarded Automation:** Wraps fault injections in active feedback loops, triggering **Atomic Rollbacks** if latency thresholds or HTTP 5xx errors are detected.
+* **SLA-guarded automation:** By default, `run` requests a halt after three consecutive failed or slow probes.
 * **Strategic Planning:** Includes a policy linter and blast radius forecaster to calculate a **Weighted Risk Score** before execution.
 
 ### Pastaay Kubernetes Operator (Cloud-Native Orchestrator)
 * **CRD Management:** Introduces the `ChaosPolicy` Custom Resource, allowing SREs to manage chaos rules natively via `kubectl`.
-* **Autonomous Rollbacks:** Acts as a cluster-level Dead Man's Switch. By parsing the `duration` field in the CRD, the operator schedules highly-precise reconciliation awakenings to automatically revoke chaos policies when their time expires.
+* **Autonomous rollback:** A positive duration schedules a reconciliation relative to first application. Expiry and deletion require HTTP 200 for the remaining set.
 * **GitOps Ready:** Fully compatible with ArgoCD and Flux. You can store your chaos policies in Git and let the Operator sync them directly into the Pastaay Engine's memory via authenticated webhooks.
 ---
 

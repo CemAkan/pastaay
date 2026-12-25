@@ -4,9 +4,9 @@
 
 Pastaay is designed to operate in highly distributed, Tier-1 enterprise environments. Relying solely on local `pastaay.yaml` file modifications is fundamentally incompatible with ephemeral infrastructure and massive Kubernetes fleets.
 
-Pastaay utilizes **Remote Control Sensors** to decouple the engine from the disk, allowing you to inject, modify, or revoke chaos policies entirely in-memory across thousands of instances simultaneously.
+**Remote Control Sensors** replace a running manager’s configuration. A later update from any enabled writer can overwrite the previous set.
 
-To ensure strict engine integrity under external manipulation, every remote sensor is fortified with memory-bounded I/O streams, asynchronous telemetry, and a multi-phase validation guard.
+All inputs are validated before publication. Size limits and acknowledgement behavior depend on the transport.
 
 ---
 
@@ -16,8 +16,8 @@ The webhook sensor exposes a dedicated HTTP endpoint to accept chaos policies on
 
 ### Security & Memory Guards
 Exposing an endpoint inherently introduces attack vectors. Pastaay mitigates these natively:
-* **Timing Attack Prevention:** The authorization header is verified using `crypto/subtle.ConstantTimeCompare`, preventing attackers from guessing the token byte-by-byte via timing discrepancies.
-* **OOM Exhaustion Shields:** The payload is processed through an `io.LimitReader` capped at 1MB. If a misconfigured pipeline or malicious actor blasts a 10GB payload, the engine drops the connection instantly before RAM allocation spikes.
+* **Token verification:** The handler compares `X-Pastaay-Token` with the configured value using `crypto/subtle.ConstantTimeCompare`. A mismatch returns 401. A missing server token returns 503 unless development access is enabled.
+* **Body size:** The webhook reads at most 1 MiB. Check total size before sending. Syntax and alias errors return 400, validation errors 422.
 
 ### Integration
 Extract your shared secret from a secure environment variable and wire it to the handler:
@@ -34,7 +34,7 @@ adminMux := http.NewServeMux()
 webhookToken := os.Getenv("PASTAAY_WEBHOOK_TOKEN")
 
 adminMux.HandleFunc("/chaos/webhook", config.WebhookHandler(webhookToken, cfgManager.Update))
-http.ListenAndServe(":2112", adminMux)
+http.ListenAndServe("127.0.0.1:2112", adminMux)
 
 ```
 
@@ -55,7 +55,7 @@ curl -X POST -H "Content-Type: application/yaml" \
 ```json
 {
   "status": "success",
-  "message": "Chaos policies applied"
+  "message": "Applied"
 }
 
 ```
@@ -64,7 +64,7 @@ curl -X POST -H "Content-Type: application/yaml" \
 
 ## Redis PubSub
 
-When manipulating the blast radius across hundreds of microservice replicas, addressing them individually via HTTP is inefficient. The Redis PubSub sensor allows you to broadcast a new memory state to your entire fleet in sub-milliseconds.
+Connected subscribers receive the published document. Offline subscribers can miss it. Verify each replica separately.
 
 ### Integration
 
@@ -93,15 +93,15 @@ policies:
 **Asynchronous Feedback Loop (ACK):**
 When an instance receives a PubSub command, it must report its status back to the control plane. However, waiting for network I/O during an ACK could block the subscription thread.
 
-Pastaay solves this by utilizing a non-blocking `sync.WaitGroup` pattern with context-timed goroutines. Execution reports are published back to `<channel>:ack` (e.g., `pastaay:chaos:policies:ack`). This ensures the fleet-wide control loop is closed without introducing latency to the main configuration thread.
+The subscriber sends `success`, `error` or `rejected` on `<channel>:ack` in a goroutine with a two-second timeout. Subscribe before publishing. ACKs carry neither instance ID nor revision.
 
 ---
 
 ## Kubernetes ConfigMap Native Watcher
 
-Integrating with Kubernetes usually means importing the massive `k8s.io/client-go` library, which adds 100+ MB of dependency bloat to a Go project.
+The watcher makes an HTTPS GET to the Kubernetes API using the pod service account. Grant get permission on the selected ConfigMap.
 
-Pastaay includes a **Zero-Bloat** Kubernetes watcher. It natively negotiates with the Kubernetes Downward API using the pod's injected service account token (`/var/run/secrets/kubernetes.io/serviceaccount/token`), keeping the compiled binary incredibly lightweight.
+The watcher reads the mounted namespace and CA at startup and refreshes the token on each poll. Polling intervals below one second are raised to one second.
 
 ### Integration
 
@@ -114,7 +114,7 @@ configMapKey := "pastaay.yaml"
 err := config.WatchK8sConfigMap(ctx, configMapName, configMapKey, 10*time.Second, cfgManager)
 ```
 
-**Stream Decoding:** To parse potentially massive ConfigMaps without causing GC spikes, the watcher bypasses `io.ReadAll` entirely. It streams the TCP response directly into the JSON decoder using a 5MB bounded reader.
+**Stream Decoding:** To parse potentially massive ConfigMaps without causing GC spikes, the watcher bypasses `io.ReadAll` entirely. It streams the TCP response directly into the JSON decoder using a 5 MiB bounded reader.
 
 ### Usage
 
@@ -124,7 +124,7 @@ When you apply a change via `kubectl edit configmap pastaay-config`, the engine 
 
 ## The Structural Validation Guard
 
-Remote payloads bypass the safety of local development. While Pastaay allows unrestricted chaos testing without arbitrary execution limits, it maintains absolute engine stability by passing all incoming configurations through a strict **Multi-Phase Validation Guard** before mutating the `atomic.Pointer` memory.
+The manager validates each candidate before replacing the published snapshot.
 
 The engine actively prevents self-corruption by scanning for structural anomalies:
 
@@ -133,7 +133,7 @@ The engine actively prevents self-corruption by scanning for structural anomalie
 * **Regex Compilation:** Pre-compiles SQL target strings to ensure valid regex syntax.
 
 **Error Aggregation & Atomic Rollbacks:**
-Instead of failing at the first error, the engine aggregates all violations using Go 1.20+ `errors.Join`. If a payload contains *any* structural error, the engine rejects the update entirely, logs the multi-error violation, sends a failure ACK, and seamlessly continues operating with the last known stable configuration.
+Validation aggregates errors using `errors.Join`. An invalid update leaves the previous configuration active. Correct an invalid ConfigMap by publishing a new resource version.
 
 <br>
 

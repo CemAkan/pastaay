@@ -1,22 +1,22 @@
 # operator
-// TODO(user): Add simple overview of use/purpose
+Reconciles ChaosPolicy resources into a running Pastaay engine. Run these commands from the operator directory.
 
 ## Description
-// TODO(user): An in-depth paragraph about your project and overview of use
+Each update posts a complete set of policies from one namespace. See the [operator guide](../docs/operator.md) for configuration and rollback.
 
 ## Getting Started
 
 ### Prerequisites
-- go version v1.24.6+
-- docker version 17.03+.
-- kubectl version v1.11.3+.
-- Access to a Kubernetes v1.11.3+ cluster.
+- go version v1.25.7+
+- Docker for image builds.
+- kubectl compatible with your cluster.
+- Access to a disposable Kubernetes cluster.
 
 ### To Deploy on the cluster
 **Build and push your image to the location specified by `IMG`:**
 
 ```sh
-make docker-build docker-push IMG=<some-registry>/operator:tag
+make docker-build docker-push IMG="${IMG:?Set the operator image}"
 ```
 
 **NOTE:** This image ought to be published in the personal registry you specified.
@@ -32,26 +32,26 @@ make install
 **Deploy the Manager to the cluster with the image specified by `IMG`:**
 
 ```sh
-make deploy IMG=<some-registry>/operator:tag
+make deploy IMG="${IMG:?Set the operator image}"
 ```
 
-> **NOTE**: If you encounter RBAC errors, you may need to grant yourself cluster-admin
-privileges or be logged in as admin.
+> Review the required RBAC bindings for your cluster.
+
 
 **Create instances of your solution**
 You can apply the samples (examples) from the config/sample:
 
 ```sh
-kubectl apply -k config/samples/
+kubectl -n "${PASTAAY_ENGINE_NAMESPACE:-default}" apply -k config/samples/
 ```
 
->**NOTE**: Ensure that the samples has default values to test it out.
+> The sample injects SQL errors with no expiry. Use a disposable namespace matching the controller setting.
 
 ### To Uninstall
 **Delete the instances (CRs) from the cluster:**
 
 ```sh
-kubectl delete -k config/samples/
+kubectl -n "${PASTAAY_ENGINE_NAMESPACE:-default}" delete -k config/samples/
 ```
 
 **Delete the APIs(CRDs) from the cluster:**
@@ -75,7 +75,7 @@ Following the options to release and provide this solution to the users.
 1. Build the installer for the image built and published in the registry:
 
 ```sh
-make build-installer IMG=<some-registry>/operator:tag
+make build-installer IMG="${IMG:?Set the operator image}"
 ```
 
 **NOTE:** The makefile target mentioned above generates an 'install.yaml'
@@ -89,7 +89,7 @@ Users can just run 'kubectl apply -f <URL for YAML BUNDLE>' to install
 the project, i.e.:
 
 ```sh
-kubectl apply -f https://raw.githubusercontent.com/<org>/operator/<tag or branch>/dist/install.yaml
+kubectl apply -f dist/install.yaml
 ```
 
 ### By providing a Helm Chart
@@ -111,7 +111,7 @@ previously added to 'dist/chart/values.yaml' or 'dist/chart/manager/manager.yaml
 is manually re-applied afterwards.
 
 ## Contributing
-// TODO(user): Add detailed information on how you would like others to contribute to this project
+Run `make test` and inspect generated changes before submitting a patch.
 
 **NOTE:** Run `make help` for more information on all potential `make` targets
 

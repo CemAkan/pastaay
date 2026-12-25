@@ -4,16 +4,16 @@
 
 # Welcome to Pastaay Engine
 
-Pastaay is an enterprise-grade chaos engineering platform designed with an absolute zero-allocation philosophy. It operates directly at the driver and network layers to inject faults, simulate degradation, and test the resilience of your distributed systems in real-time.
+Pastaay embeds fault injection in Go handlers, drivers and consumers. Each wrapper reads policies for its own protocol.
 
-Instead of relying on heavy proxies or sidecars, Pastaay embeds deeply into your application's critical path and actively streams telemetry straight from your Kubernetes pods into the Air-Gapped Web Console.
+The Web Console displays metrics and recent events from the engine. Kubernetes log streaming requires the relevant API permissions.
 
 ### Core Philosophies
 
-* **Zero-Allocation Interceptors:** Built for high-throughput environments. If chaos isn't actively triggered, the engine bypasses evaluation instantly without waking the garbage collector.
-* **Unrestricted Chaos:** We don't babysit. If you configure a 5-hour database partition or a 256GB RAM leak, the engine executes it. You are in full control of the blast radius.
-* **Amnesia-Proof Synchronization:** Configurations can be swapped in milliseconds via Webhooks, Redis PubSub, or K8s ConfigMaps.
-* **Autonomous Oracle AI:** Deep neural connectivity for synthesizing structural failure YAMLs by analyzing live network conditions directly from the cluster.
+* **Protocol indexing:** The manager prepares policy slices on update. Matching costs depend on the rules and workload.
+* **Validation:** Invalid updates leave the last valid configuration in place.
+* **Synchronization:** Reload from a file, webhook, Redis Pub/Sub or Kubernetes ConfigMap.
+* **Oracle:** Review generated YAML before deployment.
 
 <br>
 

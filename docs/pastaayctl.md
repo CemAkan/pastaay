@@ -12,16 +12,16 @@ All commands support the following global flags to ensure seamless CI/CD pipelin
 
 | Flag | Shorthand | Description |
 | --- | --- | --- |
-| `--target` | `-t` | Overrides the active profile to target a specific engine URL. |
+| `--target` | `-t` | Engine metrics URL except on strike, where it selects a policy target. |
 | `--token` | `-k` | Provides the authentication token for remote webhooks. |
 | `--profile` | `-p` | Temporarily sets the execution context (e.g., `prod`, `staging`). |
-| `--json` | | Outputs the command result in raw JSON format for `jq` parsing. |
+| `--json` | | Selects JSON output on supported commands. |
 
 ---
 
 ## Command Taxonomy
 
-The CLI architecture is partitioned into five functional domains to maintain strict operational isolation between offensive operations, safety analysis, and environmental management.
+The CLI architecture is partitioned into six functional domains to maintain strict operational isolation between offensive operations, safety analysis, and environmental management.
 
 ### 1. Attack Vectors 
 
@@ -32,10 +32,12 @@ Commands designed to transition the engine's runtime state from stable to chaoti
 | **strike** | Imperative | Flag-based | Instant injection via terminal flags without the need for YAML boilerplate. |
 | **inject** | Declarative | Payload-driven | Applies complex, multi-policy YAML/JSON configurations to a target node. |
 | **snipe** | Interactive | Wizard-driven | Step-by-step guided mode for precision targeting of specific service endpoints. |
-| **broadcast** | Distributed | PubSub | Disseminates policies to the entire fleet via Redis with <10ms propagation latency. |
-| **rollback** | Emergency | Atomic Reset | Zeroes out all active in-memory policies to restore the system to a "safe-state." |
+| **broadcast** | Distributed | PubSub | Publishes to connected subscribers. Set `PASTAAY_REDIS_ADDR` explicitly. |
+| **halt** | Emergency | Atomic Reset | Zeroes out all active in-memory policies to restore the system to a "safe-state." |
 
-**Dead Man's Switch (TTL):** All attack vectors support the `--ttl` flag. This initiates a local safety heartbeat; if the operator's session terminates or the timer expires, an automatic `rollback` is triggered to prevent permanent system degradation.
+**Dead Man’s Switch (TTL):** Only `strike` accepts `--ttl`. Its local timer starts after successful dispatch. Expiry or a handled interrupt requests `halt`. A lost process cannot send cleanup. The halt clears the complete policy set.
+
+Use `-p` for the profile and `-P` for the protocol. On `strike`, `--target` selects the rule target. For example, `pastaayctl strike --profile lab -P http --target /test --latency 100ms --ttl 15s`.
 
 ---
 
@@ -45,8 +47,8 @@ A static analysis layer that validates payloads before they are committed to the
 
 | Sub-command | Analysis Type | Safety Enforcement | Impact |
 | --- | --- | --- | --- |
-| **lint** | Logic | Conflict Detection | Identifies overlapping targets; rejects latencies >10s and RAM chunks >4GB. |
-| **plan** | Forecast | Weighted Risk Scoring | Calculates impact via $\text{Risk Score} = (E \times 0.7) + (L \times 0.3)$ and predicts span throughput. |
+| **lint** | Logic | Conflict Detection | Exits 1 on issues such as duplicate scopes or disabled default exclusions. |
+| **plan** | Forecast | Weighted Risk Scoring | Weighs scope and severity, accounting for collisions independently of policy order. The score is a heuristic. |
 | **validate** | Integrity | Schema Guard | Ensures structural compliance with the Pastaay V1 specification. |
 
 ---
@@ -57,10 +59,10 @@ High-level automation that wraps chaos injections in active feedback loops to en
 
 | Sub-command | Feedback Loop | Scaling Logic | Termination Criteria |
 | --- | --- | --- | --- |
-| **run** | Passive Probes | Time-bounded | Aborts if `--health-url` becomes unreachable or if latency bounds are exceeded. |
+| **run** | Passive Probes | Time-bounded | Checks health against the configured failure threshold. |
 | **autopilot** | Active Scaling | Adaptive Step | Automatically searches for the system's breaking point by ramping failure probability in 5% increments. |
 
-**SLA Breach Criteria:** The automation engine triggers an immediate atomic rollback if probe latency exceeds `--max-latency` (default 500ms) or if the health endpoint returns an HTTP `5xx` status code.
+**SLA Breach Criteria:** `run` defaults to 30 seconds, probes every two seconds and requests halt after three consecutive failures or responses above 500 ms. Transport errors and HTTP 5xx count as failures. Autopilot uses one failed probe or latency above 400 ms and selects code 14 for gRPC. A failed initial dispatch does not arm cleanup.
 
 ---
 
@@ -84,7 +86,7 @@ Auxiliary tools for configuration management, audit trails, and policy generatio
 | Component | Function | Persistence | Key Feature |
 | --- | --- | --- | --- |
 | **Profile Registry** | Context Mgmt | `~/.pastaayctl.json` | Facilitates rapid context-switching between Prod, Staging, and Local environments. |
-| **Audit History** | Event Logging | `~/.pastaay_history.json` | Records every chaos injection at the metadata level for historical compliance. |
+| **Audit History** | Event Logging | `~/.pastaay_history.json` | Records local autopilot results. Other commands may be absent. |
 | **Post-Mortem** | Reporting | Markdown Output | Generates a professional incident review report from the most recent chaos event. |
 | **Utility** | Generation | Stdout | Produces blueprints for common scenarios such as `db-outage` or `cache-stampede`. |
 
@@ -94,17 +96,17 @@ Auxiliary tools for configuration management, audit trails, and policy generatio
   <img src="assets/oracle_banner.gif" alt="Oracle Banner"/>
 </p>
 
-Pastaay includes a native, zero-dependency Multi-LLM client that acts as an autonomous Site Reliability Engineer. The Oracle command connects to your active engine, reads live `/metrics` (kinetic impact) and health baseline latency, and passes this context to an AI provider.
+Oracle sends your prompt and available configuration from `/chaos/export` to the selected provider. Check the data before sending it. Applying generated YAML requires confirmation.
 
 | Command | Provider Engine | Key Feature | Purpose |
 | --- | --- | --- | --- |
-| **oracle** | DeepSeek, Gemini, OpenAI, Anthropic | Auto-Apply Injection | Analyzes live system stress and generates targeted YAML policies. Includes an interactive prompt to instantly inject the AI-generated payload into the fleet. |
+| **oracle** | DeepSeek, Gemini, OpenAI, Anthropic | Interactive review | Analyzes live system stress and generates targeted YAML policies. Includes an interactive prompt to instantly inject the AI-generated payload into the fleet. |
 
 **Supported Providers & Default Models:**
 * `--provider openai` (Defaults to `gpt-4o-mini`)
 * `--provider deepseek` (Defaults to `deepseek-reasoner`)
 * `--provider gemini` (Defaults to `gemini-2.5-flash`)
-* `--provider anthropic` (Defaults to `claude-3-5-sonnet-latest`)
+* `--provider anthropic` (Defaults to `claude-sonnet-4-6`)
 
 *You can dynamically override the default models using the `-m` or `--model` flag.*
 
@@ -116,7 +118,7 @@ Pastaay includes a native, zero-dependency Multi-LLM client that acts as an auto
 export PASTAAY_AI_KEY="your-api-key"
 
 # Ask Oracle to design a scenario using Gemini (Default model)
-pastaayctl oracle "We need to test the database pool limits. Give me a 30s latency config." --provider gemini --health-url [http://api.mycompany.com/health](http://api.mycompany.com/health)
+pastaayctl oracle "We need to test the database pool limits. Give me a 30s latency config." --provider gemini
 
 # Override the model to use OpenAI's flagship GPT-4o
 pastaayctl oracle "Simulate a cache stampede on Redis" --provider openai -m gpt-4o
@@ -149,7 +151,7 @@ policies:
 
 <br>
 
-*⚠ Note: You can instantly abort this experiment at any time by running `pastaayctl rollback`.*
+*⚠ Note: You can instantly abort this experiment at any time by running `pastaayctl halt`.*
 
 ```text
 [?] Oracle has generated a Chaos Policy. Would you like to inject it into the fleet now? (y/N): y
@@ -164,9 +166,9 @@ policies:
 
 **pastaayctl** is built to be as resilient as the production systems it manipulates:
 
-* **Metric Cardinality Guard:** To protect Prometheus RAM, the CLI respects the engine's 64-character truncation logic for high-entropy metric labels.
-* **Memory-Bounded Streams:** All configuration transfers implement `io.LimitReader` (1MB for Webhooks, 5MB for K8s) to mitigate OOM attack vectors against the control plane.
-* **Robust Telemetry ACKs:** Commands dispatched via Redis utilize `context.WithoutCancel` to guarantee that "Applied" acknowledgment signals reach the control plane even during unexpected terminal shutdown.
+* **Metric Cardinality Guard:** To protect Prometheus RAM, the CLI respects the engine's 64-byte truncation logic for high-entropy metric labels.
+* **Input limits:** The webhook reads 1 MiB and the ConfigMap client reads 5 MiB of the API response.
+* **Redis ACKs:** Subscribers publish asynchronously with a two-second timeout. Verify delivery per replica.
 
 <br>
 

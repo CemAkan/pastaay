@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="164" height="40" viewBox="0 0 164 40">
+  <title>GitOps</title>
+  <rect x=".5" y=".5" width="163" height="39" rx="6" fill="#171c22" stroke="#48515a"/>
+  <path d="M6 3a3 3 0 1 0 .01 0M6 15a3 3 0 1 0 .01 0M18 3a3 3 0 1 0 .01 0M6 9v6M18 9q0 5-6 5t-6 2" transform="translate(12 10) scale(.83)" fill="none" stroke="#f2c475" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="43" y="25" font-family="Arial, Helvetica, sans-serif" font-size="14" font-weight="600" fill="#f5f5ef">GitOps</text>
+</svg>
