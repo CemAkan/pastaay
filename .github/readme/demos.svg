@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="164" height="40" viewBox="0 0 164 40">
+  <title>Run demos</title>
+  <rect x=".5" y=".5" width="163" height="39" rx="6" fill="#171c22" stroke="#48515a"/>
+  <path d="M3 4h18v13H3zM8 21h8M12 17v4M10 8l5 3-5 3z" transform="translate(12 10) scale(.83)" fill="none" stroke="#f2c475" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="43" y="25" font-family="Arial, Helvetica, sans-serif" font-size="14" font-weight="600" fill="#f5f5ef">Run demos</text>
+</svg>

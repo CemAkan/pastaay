@@ -1,7 +1,12 @@
 <p align="center">
-  <img src="docs/assets/main_header.png" alt="Pastaay Logo">
-  <br>
-  <img src="docs/assets/main_description.png" alt="Pastaay Description">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset=".github/readme/main_header-light.svg">
+    <img src="docs/assets/main_header.png" width="668" alt="Pastaay">
+  </picture><br>
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset=".github/readme/main_description-light.svg">
+    <img src="docs/assets/main_description.png" width="668" alt="A Go SDK for injecting faults into handlers, drivers and message consumers.">
+  </picture>
 </p>
 
 <p align="center">
@@ -11,10 +16,127 @@
 </p>
 
 <p align="center">
-  <a href="#quick-start"><img src=".github/readme/quick-start.svg" alt="Quick start" height="40"></a>
-  <a href="#documentation"><img src=".github/readme/guides.svg" alt="Documentation" height="40"></a>
-  <a href="docs/releases/v2.4.0.md"><img src=".github/readme/release.svg" alt="Release notes" height="40"></a>
+  <a href="#quick-start"><img src=".github/readme/quick-start.svg" alt="Quick start" width="164" height="40"></a>
+  <a href="#documentation"><img src=".github/readme/guides.svg" alt="Documentation" width="164" height="40"></a>
+  <a href="#running-the-demos"><img src=".github/readme/demos.svg" alt="Run demos" width="164" height="40"></a>
+  <a href="docs/releases/v2.4.0.md"><img src=".github/readme/release.svg" alt="Release notes" width="164" height="40"></a>
 </p>
+
+## Quick Start
+
+Watch how one HTTP route behaves as its policy changes. During warm-up the Go handler answers **200**. Once the rule activates, Pastaay returns **429** before the handler runs. Edit the policy and the handler answers **200** again, without restarting the service.
+
+<p align="center">
+  <img src=".github/readme/quick-start.gif" width="850" alt="GET /api/hello reaches the Go handler during warm-up, stops at Pastaay with 429, then reaches the handler after a policy reload.">
+</p>
+
+### Installation
+
+In an empty directory with Go 1.26 or later, create a module and install the SDK at the v2.4.0 code revision.
+
+```bash
+go mod init example.com/pastaay-hello
+go get github.com/CemAkan/pastaay/pkg/ritual@65ba7672a3ed
+```
+
+### 1. Save the HTTP policy as `pastaay.yaml`
+
+```yaml
+version: 1
+warmup_duration: "10s"
+enable_default_ignored: true
+
+policies:
+  - name: "custom-http-failure"
+    target: "/api/hello"
+    type: "http"
+    error_chance: 1.0
+    error_code: 429
+    error_body: '{"error": "Pastaay Chaos: Rate Limit Exceeded"}'
+```
+
+### 2. Save the server as `main.go`
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"net/http"
+
+	"github.com/CemAkan/pastaay/pkg/config"
+	"github.com/CemAkan/pastaay/pkg/metrics"
+	"github.com/CemAkan/pastaay/pkg/ritual"
+)
+
+func main() {
+	cfg, err := config.LoadConfig("pastaay.yaml")
+	if err != nil {
+		log.Fatal(err)
+	}
+	cfgManager := config.NewManager(cfg)
+	stop, err := config.WatchConfig("pastaay.yaml", cfgManager.Update)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer stop()
+
+	metrics.StartServer(context.Background(), "127.0.0.1:2112")
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/hello", func(w http.ResponseWriter, r *http.Request) {
+		log.Print("hello handler called")
+		w.Write([]byte("Hello, World!"))
+	})
+
+	chaosHandler := ritual.Middleware(cfgManager)(mux)
+	if err := http.ListenAndServe("127.0.0.1:8080", chaosHandler); err != nil {
+		log.Print(err)
+	}
+}
+```
+
+### 3. Run the server and change the policy
+
+Start `go run .` beside the two files. In a second terminal, run this command once during the first ten seconds and again after warm-up.
+
+```bash
+curl -i http://127.0.0.1:8080/api/hello
+```
+
+Change `error_chance` to `0.0` in `pastaay.yaml` and save. Repeat the request after reload and again ten seconds later. Both should return `200 OK` with `Hello, World!`. Only requests that reach the handler print `hello handler called`.
+
+### Optional Kubernetes deployment
+
+Run these commands from the repository root with your operator image set in `IMG`.
+
+```bash
+# Register the CRD
+make -C operator install
+
+# Deploy the operator to your cluster
+make -C operator deploy IMG="${IMG:?Set IMG to a published operator image}"
+```
+
+---
+
+## Documentation
+
+<p align="center">
+  <a href="docs/index.md"><img src=".github/readme/overview.svg" alt="Overview" width="164" height="40"></a>
+  <a href="docs/architecture.md"><img src=".github/readme/architecture.svg" alt="Architecture" width="164" height="40"></a>
+  <a href="docs/configuration.md"><img src=".github/readme/configuration.svg" alt="Configuration" width="164" height="40"></a>
+  <a href="docs/remote_control.md"><img src=".github/readme/remote.svg" alt="Remote control" width="164" height="40"></a>
+</p>
+<p align="center">
+  <a href="docs/pastaayctl.md"><img src=".github/readme/cli.svg" alt="pastaayctl" width="164" height="40"></a>
+  <a href="docs/web_console.md"><img src=".github/readme/web-console.svg" alt="Web console" width="164" height="40"></a>
+  <a href="docs/operator.md"><img src=".github/readme/operator.svg" alt="Operator" width="164" height="40"></a>
+  <a href="examples/gitops/README.md"><img src=".github/readme/gitops.svg" alt="GitOps" width="164" height="40"></a>
+</p>
+
+---
 
 ## Core Architecture & Features
 
@@ -115,117 +237,13 @@ The integration demo serves the **Web Console** at `http://localhost:2112/consol
 * **Oracle**: Review policy suggestions generated from the prompt and supplied context.
 * **Docs**: Browse the embedded guides and diagrams from the sidebar.
 
-<p align="center">
-  <a href="docs/web_console.md"><img src=".github/readme/web-console.svg" alt="Web console" height="40"></a>
-</p>
-
----
-
-## Documentation
-
-<p align="center">
-  <a href="docs/configuration.md"><img src=".github/readme/configuration.svg" alt="Configuration" height="40"></a>
-  <a href="docs/architecture.md"><img src=".github/readme/architecture.svg" alt="Architecture" height="40"></a>
-  <a href="docs/remote_control.md"><img src=".github/readme/remote.svg" alt="Remote control" height="40"></a>
-  <a href="docs/pastaayctl.md"><img src=".github/readme/cli.svg" alt="pastaayctl" height="40"></a>
-</p>
-<p align="center">
-  <a href="docs/operator.md"><img src=".github/readme/operator.svg" alt="Operator" height="40"></a>
-  <a href="examples/gitops/README.md"><img src=".github/readme/gitops.svg" alt="GitOps" height="40"></a>
-  <a href="docs/web_console.md"><img src=".github/readme/web-console.svg" alt="Web console" height="40"></a>
-  <a href="docs/releases/v2.4.0.md"><img src=".github/readme/release.svg" alt="Release notes" height="40"></a>
-</p>
-
----
-
-##  Installation
-
-```bash
-go get github.com/CemAkan/pastaay/pkg/ritual@65ba7672a3ed
-```
-
----
-
-## Quick Start
-
-### 1. Create a Configuration File (`pastaay.yaml`):
-
-```yaml
-version: 1
-warmup_duration: "10s"
-enable_default_ignored: true
-
-policies:
-   - name: "custom-http-failure"
-     target: "/api/hello"
-     type: "http"
-     error_chance: 1.0
-     error_code: 429
-     error_body: '{"error": "Pastaay Chaos: Rate Limit Exceeded"}'
-
-   - name: "mongo-kill-switch"
-     target: "all"
-     type: "mongo"
-     drop_connection: true
-```
-
-### 2. Integrate into your Go application:
-
-```go
-package main
-
-import (
-    "context"
-    "log"
-    "net/http"
-    "github.com/CemAkan/pastaay/pkg/config"
-    "github.com/CemAkan/pastaay/pkg/ritual"
-    "github.com/CemAkan/pastaay/pkg/metrics"
-)
-
-func main() {
-   // Load the configuration and watch for changes.
-   cfg, err := config.LoadConfig("pastaay.yaml")
-   if err != nil { log.Fatal(err) }
-   cfgManager := config.NewManager(cfg)
-   stop, err := config.WatchConfig("pastaay.yaml", cfgManager.Update)
-   if err != nil { log.Fatal(err) }
-   defer stop()
-
-   // Start Prometheus metrics server
-   metrics.StartServer(context.Background(), "127.0.0.1:2112")
-
-   // Setup your standard router
-   mux := http.NewServeMux()
-   mux.HandleFunc("/api/hello", func(w http.ResponseWriter, r *http.Request) {
-      w.Write([]byte("Hello, World!"))
-   })
-
-   // Wrap with Pastaay Chaos Middleware
-   chaosHandler := ritual.Middleware(cfgManager)(mux)
-   log.Print(http.ListenAndServe("127.0.0.1:8080", chaosHandler))
-}
-```
-
-Run `go run .` beside `pastaay.yaml`. After the ten-second warm-up, `curl -i http://127.0.0.1:8080/api/hello` returns 429. The MongoDB rule requires a separately instrumented MongoDB client.
-
-### 3. Deploy the Operator (Optional, for Kubernetes environments):
-
-```bash
-# Register the CRD
-make -C operator install
-
-# Deploy the operator to your cluster
-make -C operator deploy IMG="${IMG:?Set IMG to a published operator image}"
-```
-
 ---
 
 ## Running the Demos
 
-Pastaay ships with two distinct examples to help you understand both its integration mechanics and its real time reactivity.
-1. The Integration Demo
-   A local integration stack for the URL shortener, databases and brokers. Use an isolated environment because the demo enables anonymous development access.
+### Integration stack
+
+Run the URL shortener with its databases and brokers in an isolated environment. The demo enables anonymous development access.
 
 ```bash
 go mod vendor
@@ -239,50 +257,30 @@ docker compose logs -f app
 * **Web Console:** `http://localhost:2112/console`
 * **Jaeger:** `http://localhost:16686`
 
-<br>
+### Terminal visualizer (Vortex)
 
-2. The TUI Visualizer (Vortex)
-   The terminal visualizer demonstrates hot reloading in the GIF above.
+Run this from the repository root. Docker Compose allocates a terminal so you can watch policy reloads as they happen.
 
 ```bash
 cd examples/visualizer
-   # Note: Use 'run' instead of 'up' to ensure a clean TTY for the visualizer
-   docker compose run --rm --service-ports app
+docker compose run --rm --service-ports app
 ```
-<br>
 
 ---
 
 ## Contributing
 
-Contributions from the community are always welcome❤️ Whether you are looking to build a new protocol interceptor, patch a core bug, or refine the documentation, your input is highly valued.
+The contribution guide covers development and testing. The project uses the MIT license. For the design story behind the interceptors, watcher and guard, read the engineering deep dive.
 
 <p align="center">
-  <a href="CONTRIBUTING.md"><img src=".github/readme/contributing.svg" alt="Contributing" height="40"></a>
+  <a href="CONTRIBUTING.md"><img src=".github/readme/contributing.svg" alt="Contributing" width="164" height="40"></a>
+  <a href="LICENSE"><img src=".github/readme/license.svg" alt="MIT License" width="164" height="40"></a>
+  <a href="https://medium.com/@cemakan/i-built-a-chaos-engineering-engine-that-goes-where-no-tool-has-gone-before-65d88fb141f3"><img src=".github/readme/article.svg" alt="Read on Medium" width="164" height="40"></a>
 </p>
 
----
-
-##  License
-
 <p align="center">
-  <a href="LICENSE"><img src=".github/readme/license.svg" alt="MIT License" height="40"></a>
-</p>
-
----
-
-## Read the Deep Dive
-
-<p align="center">
-  <a href="https://medium.com/@cemakan/i-built-a-chaos-engineering-engine-that-goes-where-no-tool-has-gone-before-65d88fb141f3"><img src=".github/readme/article.svg" alt="Read on Medium" height="40"></a>
-</p>
-
-16 sections covering every interceptor, the watcher, the guard, the Oracle prompt engineering, and the production bugs I hit along the way.
-
----
-
-<br>
-
-<p align="center">
-  <img src="docs/assets/main_footer.png" alt="Pastaay QR Code">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset=".github/readme/main_footer-light.svg">
+    <img src="docs/assets/main_footer.png" width="668" alt="Pastaay QR code">
+  </picture>
 </p>
