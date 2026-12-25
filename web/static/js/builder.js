@@ -75,6 +75,7 @@ const BuilderEngine = (function () {
     const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
 
     const yamlPair = (k, v, indent) => {
+        k = scalarYAML(k);
         const pad = ' '.repeat(indent);
         if (Array.isArray(v) || isObj(v)) {
             const nested = yamlNode(v, indent + 2);
@@ -167,6 +168,7 @@ const BuilderEngine = (function () {
                 state.enable_default_ignored
             );
 
+            state.ignored_commands = s.ignored_commands ?? {};
             const rawPolicies = Array.isArray(s.policies) ? s.policies.filter(Boolean) : [];
             state.policies = rawPolicies.map(p => ({
                 name: p.name || '',
@@ -178,6 +180,7 @@ const BuilderEngine = (function () {
                 errorCode: Number(p.error_code ?? p.errorCode ?? 0) || 0,
                 errorBody: p.error_body ?? p.errorBody ?? '',
                 dropConnection: normBool(p.drop_connection ?? p.dropConnection, false),
+                matchHeaders: p.match_headers ?? p.matchHeaders,
                 streamRollMode: p.stream_roll_mode ?? p.streamRollMode ?? '',
                 throttleThreshold: Number(p.throttle_threshold ?? p.throttleThreshold ?? 0) || 0,
                 ramChunkMB: Number(p.ram_chunk_mb ?? p.ramChunkMB ?? 0) || 0,
@@ -264,6 +267,7 @@ const BuilderEngine = (function () {
             version: state.version,
             warmup_duration: state.warmup_duration,
             enable_default_ignored: state.enable_default_ignored,
+            ignored_commands: state.ignored_commands ?? {},
             policies: state.policies.map(p => {
                 const out = {
                     name: p.name,
@@ -276,8 +280,9 @@ const BuilderEngine = (function () {
                     error_body: p.errorBody,
                     drop_connection: p.dropConnection,
                 };
-                if (p.type === 'grpc' && p.streamRollMode) out.stream_roll_mode = p.streamRollMode;
-                if (p.type === 'resource') {
+                if (p.matchHeaders) out.match_headers = p.matchHeaders;
+                if (p.type.toLowerCase() === 'grpc' && p.streamRollMode) out.stream_roll_mode = p.streamRollMode;
+                if (p.type.toLowerCase() === 'resource') {
                     if (p.throttleThreshold) out.throttle_threshold = p.throttleThreshold;
                     if (p.ramChunkMB) out.ram_chunk_mb = p.ramChunkMB;
                     if (p.ramInterval) out.ram_interval = p.ramInterval;

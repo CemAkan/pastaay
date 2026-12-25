@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -29,7 +30,7 @@ var runCmd = &cobra.Command{
 	Use:   "run [file.yaml]",
 	Short: "Automated Experiment: Resilient injection with SLA guarding",
 	Args:  cobra.ExactArgs(1),
-	Run:   runExperiment,
+	RunE:  runExperiment,
 }
 
 func init() {
@@ -42,7 +43,10 @@ func init() {
 	runCmd.Flags().IntVar(&failThreshold, "threshold", 3, "Failure threshold before auto-halt")
 }
 
-func runExperiment(cmd *cobra.Command, args []string) {
+func runExperiment(cmd *cobra.Command, args []string) (result error) {
+	if expDuration <= 0 || expInterval <= 0 || maxLatency <= 0 || failThreshold <= 0 {
+		return fmt.Errorf("duration, interval, max-latency and threshold must be positive")
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -59,22 +63,21 @@ func runExperiment(cmd *cobra.Command, args []string) {
 	}
 
 	if ok, _, _ := probe(ctx, healthURL); !ok {
-		fmt.Printf("%s[!] ABORTED: System is already unhealthy or health URL is unreachable.%s\n", cRed, cReset)
-		return
+		return fmt.Errorf("baseline health check failed")
+	}
+
+	content, err := os.ReadFile(args[0])
+	if err != nil {
+		return fmt.Errorf("read policy: %w", err)
+	}
+	if err := dispatch(content); err != nil {
+		return err
 	}
 
 	defer func() {
 		fmt.Printf("\n%s[*] Finalizing: Triggering Atomic Halt...%s\n", cCyan, cReset)
-		runHalt(nil, nil)
+		result = errors.Join(result, runHalt(nil, nil))
 	}()
-
-	content, err := os.ReadFile(args[0])
-	if err != nil {
-		fmt.Printf("\n%s[!] ABORTED: Failed to read policy file: %v%s\n", cRed, err, cReset)
-		return
-	}
-
-	dispatch(content)
 
 	ticker := time.NewTicker(expInterval)
 	defer ticker.Stop()
@@ -111,8 +114,7 @@ func runExperiment(cmd *cobra.Command, args []string) {
 				if failures >= failThreshold {
 					fmt.Printf("\n%s[!!!] SLA BREACHED: Emergency shutdown triggered.%s\n", cBold+cRed, cReset)
 					printResilienceScore(totalProbes, errorCount, latencyCount, alpha, beta)
-					runHalt(nil, nil)
-					os.Exit(1)
+					return fmt.Errorf("experiment health threshold reached")
 				}
 			} else {
 				failures = 0

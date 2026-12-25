@@ -3,7 +3,9 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/signal"
 	"strings"
@@ -25,7 +27,7 @@ var autopilotCmd = &cobra.Command{
 	Use:   "autopilot",
 	Short: "Adaptive Resilience: Auto-scale stress until SLA breach",
 	Long:  cCyan + "Autopilot mode intelligently searches for your system's breaking point." + cReset,
-	Run:   runAutopilot,
+	RunE:  runAutopilot,
 }
 
 func init() {
@@ -37,7 +39,7 @@ func init() {
 	autopilotCmd.Flags().StringVar(&autoProtocol, "protocol", "http", "Target protocol (http, grpc, sql, redis, mongo, kafka, rabbitmq)")
 }
 
-func runAutopilot(cmd *cobra.Command, args []string) {
+func runAutopilot(cmd *cobra.Command, args []string) (result error) {
 	fmt.Printf("%s ENGAGING ADAPTIVE AUTOPILOT...%s\n", cBold+cCyan, cReset)
 
 	healthURL, _ := cmd.Flags().GetString("health-url")
@@ -50,6 +52,18 @@ func runAutopilot(cmd *cobra.Command, args []string) {
 		}
 	}
 
+	if !(autoStep >= 1e-12 && autoStep <= 1 && autoLimit >= 0.05 && autoLimit <= 1) || autoWait <= 0 {
+		return fmt.Errorf("invalid ramp settings")
+	}
+	code := 503
+	switch strings.ToLower(autoProtocol) {
+	case "grpc":
+		code = 14
+	case "http", "sql", "redis", "mongo", "kafka", "rabbitmq":
+	default:
+		return fmt.Errorf("unsupported ramp protocol %q", autoProtocol)
+	}
+	applied := false
 	currentChance := 0.05
 	startTime := time.Now()
 
@@ -57,8 +71,11 @@ func runAutopilot(cmd *cobra.Command, args []string) {
 	defer stop()
 
 	defer func() {
+		if !applied {
+			return
+		}
 		fmt.Printf("\n%s[*] Autopilot shutting down. Cleaning active policies...%s\n", cCyan, cReset)
-		runHalt(nil, nil)
+		result = errors.Join(result, runHalt(nil, nil))
 	}()
 
 	var totalProbes, errorCount, latencyCount float64
@@ -72,14 +89,17 @@ func runAutopilot(cmd *cobra.Command, args []string) {
 			"type":         autoProtocol,
 			"target":       "all",
 			"error_chance": currentChance,
-			"error_code":   503,
+			"error_code":   code,
 		}
 		payload := map[string]interface{}{
 			"version": 1, "policies": []interface{}{policy},
 		}
 		jsonBytes, _ := json.Marshal(payload)
 
-		dispatch(jsonBytes)
+		if err := dispatch(jsonBytes); err != nil {
+			return err
+		}
+		applied = true
 
 		fmt.Printf("  %s[*] Stabilizing network (%v)...%s ", cGray, autoWait, cReset)
 
@@ -111,12 +131,11 @@ func runAutopilot(cmd *cobra.Command, args []string) {
 			recordStrike("autopilot", "ramp-test", "FAILED")
 			printResilienceScore(totalProbes, errorCount, latencyCount, alpha, beta)
 
-			runHalt(nil, nil)
-			os.Exit(1)
+			return fmt.Errorf("autopilot health threshold reached")
 		}
 
 		fmt.Printf("%s[STABLE]%s Latency: %v\n", cGreen, cReset, latency.Round(time.Millisecond))
-		currentChance += autoStep
+		currentChance = math.Round((currentChance+autoStep)*1e12) / 1e12
 	}
 
 	fmt.Printf("\n%s[+] MISSION SUCCESS:%s System is resilient up to %.0f%%\n", cBold+cGreen, cReset, autoLimit*100)
@@ -124,4 +143,5 @@ func runAutopilot(cmd *cobra.Command, args []string) {
 
 	recordStrike("autopilot", "ramp-test", "SUCCESS")
 	printResilienceScore(totalProbes, errorCount, latencyCount, alpha, beta)
+	return nil
 }

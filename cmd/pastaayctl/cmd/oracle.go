@@ -118,7 +118,10 @@ func runOracle(cmd *cobra.Command, args []string) {
 
 	if choice == "y" || choice == "yes" {
 		fmt.Printf("  %s[*] Discarding safety protocols. Injecting Oracle payload...%s\n", clrGray, clrReset)
-		dispatch([]byte(yamlBlock))
+		if err := dispatch([]byte(yamlBlock)); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	} else {
 		fmt.Printf("  %s[*] Injection aborted by operator.%s\n", clrGray, clrReset)
 	}

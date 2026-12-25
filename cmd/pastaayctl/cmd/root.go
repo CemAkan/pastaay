@@ -67,7 +67,9 @@ func init() {
 
 	rootCmd.PersistentPreRun = func(cmd *cobra.Command, args []string) {
 		setupEnvironment()
-		triggerWhiteTulipAnomaly(cmd.Context())
+		if os.Getenv("PASTAAY_TULIP") == "1" && !outputJSON {
+			triggerWhiteTulipAnomaly(cmd.Context())
+		}
 	}
 }
 
@@ -87,7 +89,7 @@ func buildCustomHelpTemplate() {
 	}
 
 	cmdMap := map[string]string{
-		"strike": "attack", "inject": "attack", "snipe": "attack", "rollback": "attack", "broadcast": "attack", "run": "attack",
+		"strike": "attack", "inject": "attack", "snipe": "attack", "halt": "attack", "broadcast": "attack", "run": "attack",
 		"top": "view", "status": "view", "discover": "view", "inspect": "view",
 		"lint": "guard", "plan": "guard", "validate": "guard", "autopilot": "guard", "oracle": "guard",
 		"audit": "system", "profile": "system", "util": "system",
@@ -107,8 +109,8 @@ func buildCustomHelpTemplate() {
 {{$group.Title}}{{range $cmd := $.Commands}}{{if eq $cmd.GroupID $group.ID}}
   ` + cBold + `{{rpad $cmd.Name 15}}` + cReset + ` ` + cGray + `{{$cmd.Short}}` + cReset + `{{end}}{{end}}
 {{end}}{{end}}
-` + cBold + cCyan + `GLOBAL FLAGS` + cReset + `
-{{.PersistentFlags.FlagUsages | trimTrailingWhitespaces}}
+` + cBold + cCyan + `FLAGS` + cReset + `
+{{.Flags.FlagUsages | trimTrailingWhitespaces}}
 `
 	rootCmd.SetHelpTemplate(helpTmpl)
 }

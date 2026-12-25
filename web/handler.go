@@ -339,6 +339,12 @@ func handleState(mgr *config.Manager) http.HandlerFunc {
 			"engine_logs":     telemetry.Snapshot(),
 		}
 
+		if cfg != nil {
+			response["version"] = cfg.Version
+			response["warmup_duration"] = cfg.WarmupDuration.String()
+			response["enable_default_ignored"] = cfg.EnableDefaultIgnored
+			response["ignored_commands"] = cfg.IgnoredCommands
+		}
 		_ = json.NewEncoder(w).Encode(response)
 	}
 }

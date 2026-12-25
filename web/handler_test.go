@@ -222,3 +222,26 @@ func TestRegisterHandlers_RespectsCancelledContext(t *testing.T) {
 	cancel()
 	RegisterHandlers(ctx, mux, mgr) // must not panic and block
 }
+
+func TestBuilderStatePreservesPolicyScope(t *testing.T) {
+	cfg := &config.PastaayConfig{Version: 1, WarmupDuration: 75000000,
+		EnableDefaultIgnored: false, IgnoredCommands: map[string][]string{"http": {"/ready"}},
+		Policies: []config.Policy{{Type: "http", Target: "/orders", MatchHeaders: map[string]string{"X-Cohort": "blue"}}}}
+	w := httptest.NewRecorder()
+	handleState(config.NewManager(cfg))(w, httptest.NewRequest(http.MethodGet, "/console/api/state", nil))
+	var state struct {
+		Version  int                 `json:"version"`
+		Warmup   string              `json:"warmup_duration"`
+		Defaults *bool               `json:"enable_default_ignored"`
+		Ignored  map[string][]string `json:"ignored_commands"`
+		Policies []config.Policy     `json:"policies"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &state); err != nil {
+		t.Fatal(err)
+	}
+	if state.Version != 1 || state.Warmup != "75ms" || state.Defaults == nil || *state.Defaults ||
+		len(state.Ignored["http"]) != 1 || state.Ignored["http"][0] != "/ready" || len(state.Policies) != 1 ||
+		state.Policies[0].MatchHeaders["X-Cohort"] != "blue" {
+		t.Fatalf("incomplete builder state: %+v", state)
+	}
+}
